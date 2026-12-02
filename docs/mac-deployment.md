@@ -37,6 +37,12 @@ command="/usr/bin/false",restrict,port-forwarding,permitlisten="127.0.0.1:14319"
 
 本次使用的原密钥在 VPS `ubuntu` 账号上的既有授权目前没有同等限制；为避免影响使用该账号的现有服务，部署不会修改它。Muse LaunchAgent 只使用 `muse-tunnel` 账号、`ssh -N -T` 和 `127.0.0.1:14319`。因此 Muse 转发账号本身无 shell、无 PTY，且只能请求这个回环监听；原密钥在 `ubuntu` 上的既有权限仍保持不变。
 
-停止时使用 `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.coke.muse.tunnel.plist`。这个回环转发本身不创建公网域名、TLS 入口或 Nginx 路由。
+停止时使用 `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.coke.muse.tunnel.plist`。
 
-公网 HTTPS 域名、TLS 入口或 Nginx 路由需要单独指定域名/子路径后再配置；未指定前，保持本机访问和 VPS 回环隧道，不把 Muse 端口暴露到公网。
+## 公网 HTTPS 入口
+
+公网访问地址为 `https://codex.cokeagent.com/muse/`，复用已有域名与 TLS 证书。VPS Nginx 在私有页面和 API 前要求独立的 HTTP Basic 认证；口令只以哈希形式存放在 `/etc/nginx/auth/muse.htpasswd`，不写入仓库或 Compose。生成该认证口令后单独交付给部署管理员。
+
+`/muse/s/<随机标识>` 是 Sentinel 批准后产生的随机分享页面，允许不登录 Basic 认证直接读取；这一路径仅开放 GET，仍受每 IP 每秒 10 个请求、突发 40 个请求的限制。其他 `/muse/` 路径需要认证。专用访问日志记录来源 IP、方法、脱敏 URI 路径、状态和响应字节数，不记录查询串、分享令牌或请求正文；沿用系统 Nginx 日志每日压缩并保留 14 天。
+
+Mac 上的应用端口保持 `127.0.0.1:18081`；VPS Nginx 只连接 SSH 隧道的 `127.0.0.1:14319`。公网 HTTP 请求由现有站点重定向到 HTTPS，不开放应用端口。部署 Nginx 配置时先备份当前生效的 `/etc/nginx/sites-enabled/coke-openrouter`，确认 `sudo nginx -t` 成功后才 reload Nginx。

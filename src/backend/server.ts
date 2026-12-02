@@ -70,7 +70,12 @@ function sendHtml(res: http.ServerResponse, status: number, body: string): void 
   res.end(body);
 }
 
-function libraryArtifactsForOwner(store: HatchStateStore): Array<LibraryArtifactRecord & {
+function publicPrefix(req: http.IncomingMessage): string {
+  const value = req.headers["x-forwarded-prefix"];
+  return typeof value === "string" && /^\/[A-Za-z0-9_-]{1,32}$/.test(value) ? value : "";
+}
+
+function libraryArtifactsForOwner(store: HatchStateStore, prefix = ""): Array<LibraryArtifactRecord & {
   publishedShares: Array<{ shareUuid: string; url: string; createdAt: number }>;
 }> {
   const state = store.read();
@@ -79,7 +84,7 @@ function libraryArtifactsForOwner(store: HatchStateStore): Array<LibraryArtifact
     ...artifact,
     publishedShares: shares
       .filter((share) => share.artifactId === artifact.artifactId && /^[a-f0-9]{64}$/.test(share.shareUuid))
-      .map((share) => ({ shareUuid: share.shareUuid, url: "/s/" + share.shareUuid, createdAt: share.createdAt })),
+      .map((share) => ({ shareUuid: share.shareUuid, url: prefix + "/s/" + share.shareUuid, createdAt: share.createdAt })),
   }));
 }
 
@@ -192,13 +197,13 @@ export function createHatchServer(options?: ServerOptions): http.Server {
             agentName: ctx.workspace.getAgentName(),
             workspaceFiles: ctx.workspace.listFiles(),
             spaces: ctx.store.read().spaces,
-            libraryArtifacts: libraryArtifactsForOwner(ctx.store),
+            libraryArtifacts: libraryArtifactsForOwner(ctx.store, publicPrefix(req)),
             pendingApprovals: ctx.sentinel.listPending(),
             activities: ctx.store.listActivities(50),
             chats: ctx.store.listChatConversations(),
             browserState: ctx.browser.getState(),
           },
-          { "Set-Cookie": `muse_session=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax` }
+          { "Set-Cookie": "muse_session=" + encodeURIComponent(token) + "; HttpOnly; Path=" + (publicPrefix(req) || "") + "/; SameSite=Lax" }
         );
         return;
       }
@@ -209,7 +214,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
           res,
           200,
           { ok: true },
-          { "Set-Cookie": "muse_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax" }
+          { "Set-Cookie": "muse_session=; HttpOnly; Path=" + (publicPrefix(req) || "") + "/; Max-Age=0; SameSite=Lax" }
         );
         return;
       }
@@ -227,7 +232,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
           agentName: ctx.workspace.getAgentName(),
           workspaceFiles: ctx.workspace.listFiles(),
           spaces: ctx.store.read().spaces,
-          libraryArtifacts: libraryArtifactsForOwner(ctx.store),
+          libraryArtifacts: libraryArtifactsForOwner(ctx.store, publicPrefix(req)),
           pendingApprovals: ctx.sentinel.listPending(),
           activities: ctx.store.listActivities(50),
           chats: ctx.store.listChatConversations(),
@@ -242,7 +247,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       }
 
       if (method === "GET" && pathname === "/api/library/artifacts") {
-        sendJson(res, 200, { artifacts: libraryArtifactsForOwner(ctx.store) });
+        sendJson(res, 200, { artifacts: libraryArtifactsForOwner(ctx.store, publicPrefix(req)) });
         return;
       }
 
@@ -488,7 +493,9 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       if (method === "POST" && pathname.startsWith("/api/sentinel/decide/")) {
         const approvalId = decodeURIComponent(pathname.slice("/api/sentinel/decide/".length));
         const body = await readJsonBody<{ grantScope: GrantScope }>(req);
-        sendJson(res, 200, ctx.sentinel.decideOutOfBand(approvalId, body.grantScope));
+        const result = ctx.sentinel.decideOutOfBand(approvalId, body.grantScope);
+        if (result.shareUrl) result.shareUrl = publicPrefix(req) + result.shareUrl;
+        sendJson(res, 200, result);
         return;
       }
 

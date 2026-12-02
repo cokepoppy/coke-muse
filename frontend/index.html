@@ -2906,8 +2906,18 @@ let currentUser = null;
 let spaceEditorId = null;
 let artifactEditorId = null;
 
+const MUSE_BASE_PATH = window.location.pathname === '/muse' || window.location.pathname.startsWith('/muse/')
+  ? '/muse'
+  : '';
+
+function musePath(url) {
+  return MUSE_BASE_PATH && typeof url === 'string' && url.startsWith('/')
+    ? MUSE_BASE_PATH + url
+    : url;
+}
+
 async function apiJson(url, opts = {}) {
-  const res = await fetch(url, {
+  const res = await fetch(musePath(url), {
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
     ...opts,
@@ -2978,7 +2988,7 @@ function mapLibraryArtifact(record) {
     updatedAt: Number(record.updatedAt) || Number(record.createdAt) || Date.now(),
     publishedShares: Array.isArray(record.publishedShares) ? record.publishedShares
       .filter(share => share && typeof share.shareUuid === 'string' && /^[a-f0-9]{64}$/.test(share.shareUuid)
-        && share.url === '/s/' + share.shareUuid)
+        && share.url === musePath('/s/' + share.shareUuid))
       .map(share => ({ shareUuid: share.shareUuid, url: share.url, createdAt: Number(share.createdAt) || Date.now() })) : [],
   };
 }
@@ -3177,7 +3187,7 @@ resolveApproval = async function(decision) {
       const result = await apiJson('/api/sentinel/decide/' + encodeURIComponent(apr.id), { method: 'POST', body: JSON.stringify({ grantScope: decision }) });
       if (!['approved', 'denied'].includes(result.status)) throw new Error('Sentinel 未确认此审批决定。');
       if (apr.publicationArtifactId && result.status === 'approved'
-        && (!/^[a-f0-9]{64}$/.test(result.shareUuid || '') || result.shareUrl !== '/s/' + result.shareUuid)) {
+        && (!/^[a-f0-9]{64}$/.test(result.shareUuid || '') || result.shareUrl !== musePath('/s/' + result.shareUuid))) {
         throw new Error('审批通过，但服务端没有返回有效的公开分享链接。');
       }
       appState.sentinelQueue = appState.sentinelQueue.filter(item => item.id !== apr.id);
@@ -3232,10 +3242,10 @@ dispatchUserMessage = function(text) {
 
 window.addEventListener('DOMContentLoaded', async () => {
   try {
-    const health = await fetch('/api/health');
+    const health = await fetch(musePath('/api/health'));
     if (health.ok) {
       liveBackendMode = true;
-      const me = await fetch('/api/auth/me', { credentials: 'same-origin' });
+      const me = await fetch(musePath('/api/auth/me'), { credentials: 'same-origin' });
       if (me.ok) { hydrateFromBackend(await me.json()); }
       else { showLoginScreen(''); }
     }
