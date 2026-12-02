@@ -54,7 +54,8 @@ function isPublicIpv4(address) {
 
 function rejectTunnel(client, status, message) {
   if (client.destroyed) return;
-  client.end(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  const challenge = status === 407 ? 'Proxy-Authenticate: Basic realm="Muse Browser Egress"\r\n' : '';
+  client.end(`HTTP/1.1 ${status} ${message}\r\n${challenge}Connection: close\r\nContent-Length: 0\r\n\r\n`);
 }
 
 function connectToAddress(address, targetPort) {

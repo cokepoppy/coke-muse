@@ -134,6 +134,7 @@ async function capture(session, { includeScreenshot = true } = {}) {
 
 async function launchSession(sessionId) {
   let browser;
+  let session;
   try {
     browser = await chromium.launch({
       headless: true,
