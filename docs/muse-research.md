@@ -50,7 +50,9 @@ Muse 的体验由个人助手关系、结构化内容和用户可见的权限边
 
 ### Sentinel 和凭据
 
-Sentinel 是受信任 API 中的独立策略模块，Agent 只能提交动作提案。带外审批内容由策略模块生成并呈现，模型不能伪造用户点击或修改审批文案。写操作、敏感信息外发、购买和首次/后续公开发布均须逐笔审批；支付和检测到的高敏 PII 永远不能授予 `Always allow`。审批状态与实际动作关联后才可执行，失败或超时默认拒绝。
+Sentinel 是受信任 API 中的独立审批与审计模块，Agent 只能提交动作提案。来自浏览器/API 的提案没有 Runtime 身份证明，一律标记为不可信；PII 扫描覆盖标题、连接器、动作类型、目标和正文，支付风险也会由服务端关键词和金额重新判定，不能由客户端自报低风险。待审批记录 10 分钟后自动拒绝，重复裁决返回冲突；当前实时模式只支持记录单次授权或拒绝，站点/永久授权暂不可用。
+
+当前版本尚未接入邮件、支付、发布或其他外部动作执行器。Sentinel 决定只会写入按用户隔离的审批状态和审计记录，不代表动作已执行，也不会发送数据或购买商品。前端演示中的 eBPF 污点、凭据保险库和虚拟卡不是已接通的生产能力；真实连接器上线前，不能向用户声称已签发支付卡或已完成外部操作。
 
 DeepSeek 官方文档当前列出的 OpenAI 格式 Base URL 为 `https://api.deepseek.com`，默认模型名使用 `deepseek-flash`；实现时仍应通过本机凭据做受控连通性检查，并且不得把 key 传给模型工具。模型网关从本机受保护 key 文件读取凭据，Agent 只看到网关地址和不可用于其他服务的代理标识。[Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/) · [Models & Pricing](https://api-docs.deepseek.com/quick_start/pricing/)
 

@@ -36,6 +36,8 @@ export interface ApprovalRecord {
   status: ApprovalStatus;
   grantScope?: GrantScope;
   createdAt: number;
+  expiresAt?: number;
+  taintReason?: string;
   resolvedAt?: number;
 }
 

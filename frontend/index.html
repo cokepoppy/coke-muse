@@ -1949,7 +1949,7 @@ function openApprovalModal(apr) {
       <div>
         <div class="flex items-center justify-between gap-2">
           <h3 class="text-[16px] font-bold text-gray-900">${escapeHtml(apr.title)}</h3>
-          ${apr.tainted ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold mono bg-amber-100 text-amber-900 border border-amber-300 flex-shrink-0">eBPF TAINTED</span>` : ''}
+          ${apr.tainted ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold mono bg-amber-100 text-amber-900 border border-amber-300 flex-shrink-0">${liveBackendMode ? 'UNTRUSTED SOURCE' : 'eBPF TAINTED'}</span>` : ''}
         </div>
         <div class="text-xs text-gray-500 mt-1 mono">${escapeHtml(apr.connector)} · ${escapeHtml(apr.actionType)}</div>
       </div>
@@ -1996,7 +1996,16 @@ function openApprovalModal(apr) {
         <strong>隔离说明：</strong>${escapeHtml(apr.taintReason)}
       </div>
 
-      <!-- 5-Tier Granular Grant Buttons -->
+      ${liveBackendMode ? `
+      <div class="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
+        此审批 10 分钟后自动拒绝。本机目前没有接入对应的外部动作执行器；授权只记录决定，不会发送数据、下单或修改外部账户。
+      </div>
+      <div class="grid grid-cols-2 gap-2 pt-1">
+        <button onclick="resolveApproval('Allow once')" class="py-2.5 px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition">记录单次授权</button>
+        <button onclick="resolveApproval('Deny')" class="py-2.5 px-3 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold transition">拒绝并拦截</button>
+      </div>
+      ` : `
+      <!-- Demo-only grant choices -->
       <div class="space-y-2 pt-1">
         <div class="grid grid-cols-2 gap-2">
           <button onclick="resolveApproval('Allow once')" class="py-2.5 px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition">仅此次允许 (Allow once)</button>
@@ -2010,6 +2019,7 @@ function openApprovalModal(apr) {
           </button>
         </div>
       </div>
+      `}
     </div>
   `;
 
@@ -2639,14 +2649,9 @@ function hydrateFromBackend(payload) {
     appState.sentinelQueue = payload.pendingApprovals.map(a => ({
       id: a.approvalId, title: a.title, connector: a.connector, actionType: a.actionType,
       target: a.target, tainted: a.tainted,
-      taintReason: a.tainted ? 'eBPF 污点追踪已禁止免审放行。' : '需要人类确认。',
+      taintReason: a.taintReason || (a.tainted ? '该提案来源未通过 Runtime 身份认证。' : '需要人类确认。'),
       piiHighlights: a.piiHighlights || [], isPayment: a.highRisk,
-      stripeVirtualCard: a.stripeVirtualCard ? {
-        merchant: a.stripeVirtualCard.merchant,
-        amountCap: '$' + Number(a.stripeVirtualCard.amountCapUsd).toFixed(2),
-        last4: a.stripeVirtualCard.last4,
-        ttl: a.stripeVirtualCard.ttlLabel || '15 分钟后自动作废'
-      } : undefined,
+      stripeVirtualCard: undefined,
       summary: a.payloadText || a.title,
       onApproveMsg: '✅ 已获 Sentinel 后端放行并记录至审计日志。'
     }));
@@ -2724,17 +2729,24 @@ enqueueApproval = async function(apr) {
     const res = await apiJson('/api/sentinel/propose', {
       method: 'POST',
       body: JSON.stringify({
-        processId: 'proc_ui_' + (currentUser ? currentUser.userId : 'anon'),
-        taintReason: apr.tainted ? '读取用户私密上下文' : undefined,
         title: apr.title, connector: apr.connector, actionType: apr.actionType,
-        target: apr.target, payloadText: apr.summary || '', isPayment: Boolean(apr.isPayment),
+        target: apr.target, payloadText: apr.payloadText || apr.summary || '', isPayment: Boolean(apr.isPayment),
         amountUsd: apr.stripeVirtualCard ? Number(String(apr.stripeVirtualCard.amountCap).replace(/[^0-9.]/g, '')) : undefined
       })
     });
-    if (res.approvalId) apr.id = res.approvalId;
+    if (res.status !== 'pending' || !res.approvalId) throw new Error('Sentinel 未创建有效待审批记录。');
+    apr.id = res.approvalId;
+    apr.tainted = res.tainted;
+    apr.highRisk = res.highRisk;
+    apr.isPayment = res.highRisk;
+    apr.piiHighlights = res.piiHighlights || [];
+    apr.taintReason = res.taintReason;
+    apr.stripeVirtualCard = undefined;
+    apr.summary = 'Sentinel 已记录该提案并等待你的决定。当前版本没有连接对应动作执行器。';
     await refreshBackendActivities();
+    return _origEnqueueApproval(apr);
   } catch (e) {}
-  return _origEnqueueApproval(apr);
+  showToast('Sentinel 不可用，已失败关闭；没有执行任何外部动作。', 'danger');
 };
 
 const _origResolveApproval = resolveApproval;
@@ -2742,9 +2754,23 @@ resolveApproval = async function(decision) {
   const apr = appState.activeApproval;
   if (liveBackendMode && apr && apr.id) {
     try {
-      await apiJson('/api/sentinel/decide/' + encodeURIComponent(apr.id), { method: 'POST', body: JSON.stringify({ grantScope: decision }) });
+      const result = await apiJson('/api/sentinel/decide/' + encodeURIComponent(apr.id), { method: 'POST', body: JSON.stringify({ grantScope: decision }) });
+      if (!['approved', 'denied'].includes(result.status)) throw new Error('Sentinel 未确认此审批决定。');
+      appState.sentinelQueue = appState.sentinelQueue.filter(item => item.id !== apr.id);
+      appState.activeApproval = null;
+      closeSentinelModal();
+      const chat = appState.chats[appState.activeChatId] || appState.chats.main;
+      if (result.status === 'denied') {
+        pushMuseBubbles(chat, [`Sentinel 已记录拒绝「${apr.title}」。当前版本没有执行该外部动作。`]);
+        showToast(`已拒绝：${apr.title}`, 'danger');
+      } else {
+        pushMuseBubbles(chat, [`Sentinel 已记录单次授权「${apr.title}」。当前版本没有连接对应动作执行器，因此没有发送数据或修改外部账户。`]);
+        showToast('已记录单次授权；未执行外部动作', 'sentinel');
+      }
       await refreshBackendActivities();
+      renderApp();
     } catch (err) { showToast(err.message, 'danger'); return; }
+    return;
   }
   return _origResolveApproval(decision);
 };

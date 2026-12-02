@@ -233,8 +233,6 @@ export function createHatchServer(options?: ServerOptions): http.Server {
 
       if (method === "POST" && pathname === "/api/sentinel/propose") {
         const body = await readJsonBody<{
-          processId?: string;
-          taintReason?: string;
           title: string;
           connector: string;
           actionType: string;
@@ -243,10 +241,8 @@ export function createHatchServer(options?: ServerOptions): http.Server {
           isPayment?: boolean;
           amountUsd?: number;
         }>(req);
-        const procId = body.processId ?? "proc_main";
-        if (body.taintReason) {
-          ctx.sentinel.markProcessTainted(procId, body.taintReason);
-        }
+        const procId = `ui_${ctx.user.userId}`;
+        ctx.sentinel.markProcessTainted(procId);
         const result = ctx.sentinel.proposeAction({
           processId: procId,
           title: body.title,
@@ -358,6 +354,8 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       const msg = err instanceof Error ? err.message : String(err);
       const status = msg.startsWith("PAYLOAD_TOO_LARGE")
         ? 413
+        : msg.startsWith("CONFLICT")
+        ? 409
         : msg.startsWith("UNAUTHORIZED")
         ? 401
         : msg.startsWith("PERMISSION_DENIED")

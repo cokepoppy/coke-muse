@@ -145,6 +145,27 @@ export class HatchStateStore {
     return result;
   }
 
+  public mutateWithActivity<T>(
+    updater: (draft: PersistedState) => T,
+    category: ActivityCategory,
+    actor: string,
+    detail: string | ((result: T) => string),
+    badge: string | ((result: T) => string)
+  ): T {
+    const draft = JSON.parse(JSON.stringify(this.state)) as PersistedState;
+    const result = updater(draft);
+    this.appendActivityToDraft(
+      draft,
+      category,
+      actor,
+      typeof detail === "function" ? detail(result) : detail,
+      typeof badge === "function" ? badge(result) : badge
+    );
+    this.persist(draft);
+    this.state = draft;
+    return result;
+  }
+
   public listChatConversations(): PersistedChatConversation[] {
     return this.state.chatConversations
       .slice()
@@ -192,20 +213,28 @@ export class HatchStateStore {
     badge: string
   ): ActivityItem {
     return this.mutate((draft) => {
-      const item: ActivityItem = {
-        id: draft.nextActivityId++,
-        timestamp: Date.now(),
-        category,
-        actor,
-        detail,
-        badge,
-      };
-      draft.activities.unshift(item);
-      if (draft.activities.length > 200) {
-        draft.activities.length = 200;
-      }
-      return item;
+      return this.appendActivityToDraft(draft, category, actor, detail, badge);
     });
+  }
+
+  private appendActivityToDraft(
+    draft: PersistedState,
+    category: ActivityCategory,
+    actor: string,
+    detail: string,
+    badge: string
+  ): ActivityItem {
+    const item: ActivityItem = {
+      id: draft.nextActivityId++,
+      timestamp: Date.now(),
+      category,
+      actor,
+      detail,
+      badge,
+    };
+    draft.activities.unshift(item);
+    if (draft.activities.length > 200) draft.activities.length = 200;
+    return item;
   }
 
   public listActivities(limit = 50): ActivityItem[] {

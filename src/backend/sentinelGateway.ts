@@ -1,60 +1,21 @@
 import crypto from "node:crypto";
 import { HatchStateStore } from "./store.js";
-import type { ApprovalRecord, GrantScope, PiiHighlight, VirtualCardGrant } from "./types.js";
+import type { ApprovalRecord, GrantScope, PiiHighlight } from "./types.js";
 
-const VALID_GRANTS = new Set<GrantScope>([
-  "Allow once",
-  "Allow for this task",
-  "Allow for this site",
-  "Always allow",
-  "Deny",
-]);
+const DECISIONS = new Set<GrantScope>(["Allow once", "Deny"]);
+const APPROVAL_TTL_MS = 10 * 60 * 1000;
+const MAX_APPROVALS = 200;
 
 const PII_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
-  {
-    label: "家庭住址/街道",
-    pattern: /\b\d{2,5}\s+[A-Za-z0-9\s]+(?:St|Street|Ave|Avenue|Rd|Road|Terrace|Blvd|Ln|Lane|Dr|Drive|Apt)\b/i,
-  },
-  {
-    label: "中文地址关键词",
-    pattern: /(?:小区|号楼|单元|室|路\d+号|家庭住址|取货地址)/,
-  },
-  {
-    label: "银行卡/证件号",
-    pattern: /\b(?:\d[ -]*?){13,16}\b/,
-  },
+  { label: "家庭住址/街道", pattern: /\b\d{2,5}\s+[A-Za-z0-9\s]+(?:St|Street|Ave|Avenue|Rd|Road|Terrace|Blvd|Ln|Lane|Dr|Drive|Apt)\b/i },
+  { label: "中文地址关键词", pattern: /(?:小区|号楼|单元|室|路\d+号|家庭住址|取货地址)/ },
+  { label: "电子邮箱", pattern: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i },
+  { label: "电话号码", pattern: /\b1[3-9]\d{9}\b/ },
+  { label: "银行卡号", pattern: /\b(?:\d[ -]*?){13,16}\b/ },
+  { label: "身份证号", pattern: /\b\d{17}[\dXx]\b/ },
 ];
 
-/**
- * Host-side credential vault (hatch-authd).
- * Runtime Cell only ever receives opaque surrogate tokens (`surr_tok_*`).
- */
-export class HatchAuthd {
-  private readonly vault = new Map<string, string>();
-  private readonly connectorMap = new Map<string, string>();
-
-  public storeSecret(connectorId: string, realSecret: string): string {
-    const surrogate = `surr_tok_${connectorId}_${crypto.randomBytes(8).toString("hex")}`;
-    this.vault.set(surrogate, realSecret);
-    this.connectorMap.set(connectorId, surrogate);
-    return surrogate;
-  }
-
-  public getSurrogate(connectorId: string): string | undefined {
-    return this.connectorMap.get(connectorId);
-  }
-
-  public swapAtEgress(surrogateToken: string, authorized: boolean): string {
-    if (!authorized) {
-      throw new Error("PERMISSION_DENIED: Sentinel authorization required before secret swap.");
-    }
-    const secret = this.vault.get(surrogateToken);
-    if (!secret) {
-      throw new Error("NOT_FOUND: Unknown surrogate token.");
-    }
-    return secret;
-  }
-}
+const PAYMENT_TERMS = /(?:\b(?:payment|purchase|buy|checkout|charge|transfer|refund|donation|payout)\b|支付|付款|购买|下单|转账|退款)/i;
 
 export interface ProposeActionInput {
   processId: string;
@@ -68,35 +29,36 @@ export interface ProposeActionInput {
 }
 
 export interface ProposeActionResult {
-  status: "approved" | "pending";
-  approvalId: string | null;
-  grantScope?: GrantScope;
+  status: "pending";
+  approvalId: string;
   tainted: boolean;
   highRisk: boolean;
   piiHighlights: PiiHighlight[];
-  stripeVirtualCard?: VirtualCardGrant;
+  taintReason: string;
+  expiresAt: number;
 }
 
 /**
- * Independent host-side permission authority (Sentinel).
- * Invariant: Agent proposes; Sentinel decides; high-risk payments & PII hard-block `Always allow`.
+ * Host-side approval ledger. It records user decisions only; no connector
+ * executor or credential substitution is wired into this text-only release.
  */
 export class SentinelPolicyEngine {
-  public readonly authd = new HatchAuthd();
   private readonly store: HatchStateStore;
   private readonly taintedProcesses = new Set<string>();
-  private readonly standingGrants = new Map<string, GrantScope>();
 
   constructor(store: HatchStateStore) {
     this.store = store;
   }
 
-  public markProcessTainted(processId: string, reason: string): void {
+  public markProcessTainted(processId: string): void {
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(processId)) {
+      throw new Error("INVALID_INPUT: Invalid process identity.");
+    }
     this.taintedProcesses.add(processId);
     this.store.logActivity(
       "sentinel",
-      "eBPF Taint Monitor",
-      `进程 ${processId} 标记为 TAINTED（${reason}），已剥夺自动放行权限`,
+      "Sentinel Input Policy",
+      "未经过 Runtime 身份证明的浏览器/API 提案已标记为不可信，禁止自动放行",
       "TAINTED"
     );
   }
@@ -108,136 +70,149 @@ export class SentinelPolicyEngine {
   public scanPii(text: string): PiiHighlight[] {
     const hits: PiiHighlight[] = [];
     for (const rule of PII_PATTERNS) {
-      const m = rule.pattern.exec(text);
-      if (m) {
-        hits.push({ label: rule.label, value: m[0] });
-      }
+      const match = rule.pattern.exec(text);
+      if (match) hits.push({ label: rule.label, value: match[0] });
     }
     return hits;
   }
 
-  public mintSingleUseCard(merchant: string, amountCapUsd: number, ttlSeconds = 900): VirtualCardGrant {
-    const last4 = String(crypto.randomInt(1000, 10000));
-    return {
-      merchant,
-      amountCapUsd: Math.round(amountCapUsd * 100) / 100,
-      last4,
-      expiresAt: Date.now() + ttlSeconds * 1000,
-      ttlLabel: "15 分钟后自动作废",
-    };
-  }
-
   public proposeAction(input: ProposeActionInput): ProposeActionResult {
-    const tainted = this.isTainted(input.processId);
+    const processId = this.requireText(input.processId, "processId", 80);
+    if (!/^[a-zA-Z0-9_-]+$/.test(processId)) throw new Error("INVALID_INPUT: Invalid process identity.");
+    const title = this.requireText(input.title, "title", 200);
+    const connector = this.requireText(input.connector, "connector", 120);
+    const actionType = this.requireText(input.actionType, "actionType", 160);
+    const target = this.requireText(input.target, "target", 512);
     const payloadText = input.payloadText ?? "";
-    const piiHighlights = this.scanPii(payloadText);
-    const isPayment = Boolean(input.isPayment);
+    if (typeof payloadText !== "string" || payloadText.length > 12_000) {
+      throw new Error("INVALID_INPUT: Proposed action content exceeds the 12,000 character limit.");
+    }
+    if (input.isPayment !== undefined && typeof input.isPayment !== "boolean") {
+      throw new Error("INVALID_INPUT: Invalid payment risk flag.");
+    }
+    if (input.amountUsd !== undefined && (!Number.isFinite(input.amountUsd) || input.amountUsd <= 0 || input.amountUsd > 1_000_000)) {
+      throw new Error("INVALID_INPUT: Payment amount is outside the supported range.");
+    }
+
+    const combinedText = [title, connector, actionType, target, payloadText].join("\n");
+    const piiHighlights = this.scanPii(combinedText);
+    const isPayment = Boolean(input.isPayment) || PAYMENT_TERMS.test(combinedText) || input.amountUsd !== undefined;
     const highRisk = isPayment || piiHighlights.length > 0;
-
-    if (isPayment && typeof input.amountUsd === "number") {
-      piiHighlights.unshift({
-        label: "支付金额上限",
-        value: `$${input.amountUsd.toFixed(2)} USD（单次锁额）`,
-      });
+    if (input.amountUsd !== undefined) {
+      piiHighlights.unshift({ label: "支付金额上限", value: `$${input.amountUsd.toFixed(2)} USD（单次锁额）` });
     }
 
-    const grantKey = `${input.connector}::${input.target}`;
-    const existingGrant = this.standingGrants.get(grantKey);
-    if (!tainted && !highRisk && existingGrant) {
-      this.store.logActivity(
-        "sentinel",
-        "Sentinel Policy",
-        `干净进程通过持久授权自动放行：${input.title}`,
-        "AUTO_ALLOW"
-      );
-      return {
-        status: "approved",
-        approvalId: null,
-        grantScope: existingGrant,
-        tainted,
-        highRisk,
-        piiHighlights,
-      };
-    }
-
-    const approvalId = `apr_${crypto.randomBytes(5).toString("hex")}`;
-    const stripeVirtualCard =
-      isPayment && typeof input.amountUsd === "number"
-        ? this.mintSingleUseCard(input.target, input.amountUsd)
-        : undefined;
-
+    this.expirePendingApprovals();
+    const tainted = this.isTainted(processId);
+    const approvalId = `apr_${crypto.randomUUID()}`;
+    const createdAt = Date.now();
+    const expiresAt = createdAt + APPROVAL_TTL_MS;
+    const taintReason = tainted
+      ? "提案来自未经过 Runtime 身份证明的浏览器/API 客户端；Sentinel 按不可信来源处理。"
+      : "需要人工确认。";
     const record: ApprovalRecord = {
       approvalId,
-      title: input.title,
-      connector: input.connector,
-      actionType: input.actionType,
-      target: input.target,
+      title,
+      connector,
+      actionType,
+      target,
       tainted,
       highRisk,
       piiHighlights,
       payloadText,
-      stripeVirtualCard,
       status: "pending",
-      createdAt: Date.now(),
+      createdAt,
+      expiresAt,
+      taintReason,
     };
 
-    this.store.mutate((draft) => {
+    this.store.mutateWithActivity((draft) => {
+      const pendingCount = draft.approvals.filter((approval) => approval.status === "pending").length;
+      if (pendingCount >= 50) throw new Error("CONFLICT: Too many pending approvals; resolve one before proposing another.");
       draft.approvals.unshift(record);
-    });
-
-    this.store.logActivity(
+      for (let index = draft.approvals.length - 1; draft.approvals.length > MAX_APPROVALS && index >= 0; index -= 1) {
+        if (draft.approvals[index].status !== "pending") draft.approvals.splice(index, 1);
+      }
+    },
       "sentinel",
       "Sentinel Policy",
-      `拦截提案「${input.title}」（tainted=${tainted}, highRisk=${highRisk}），已推送带外审批`,
+      `已拦截未执行的外部动作提案（${approvalId}），等待用户审批`,
       "PENDING"
     );
 
-    return {
-      status: "pending",
-      approvalId,
-      tainted,
-      highRisk,
-      piiHighlights,
-      stripeVirtualCard,
-    };
+    return { status: "pending", approvalId, tainted, highRisk, piiHighlights, taintReason, expiresAt };
   }
 
   public decideOutOfBand(approvalId: string, grantScope: GrantScope): ApprovalRecord {
-    if (!VALID_GRANTS.has(grantScope)) {
-      throw new Error(`INVALID_GRANT: Unsupported grant scope '${grantScope}'.`);
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(approvalId)) throw new Error("INVALID_INPUT: Invalid approval id.");
+    if (!DECISIONS.has(grantScope)) {
+      throw new Error("PERMISSION_DENIED: Only one-time authorization or denial is supported until a connector executor is available.");
     }
 
-    const updated = this.store.mutate((draft) => {
-      const rec = draft.approvals.find((a) => a.approvalId === approvalId);
-      if (!rec) {
-        throw new Error(`NOT_FOUND: Approval '${approvalId}' not found.`);
+    this.expirePendingApprovals();
+    const now = Date.now();
+    const outcome = this.store.mutateWithActivity((draft) => {
+      const record = draft.approvals.find((item) => item.approvalId === approvalId);
+      if (!record) throw new Error(`NOT_FOUND: Approval '${approvalId}' not found.`);
+      if (record.status !== "pending") throw new Error("CONFLICT: This approval has already been resolved.");
+      if ((record.expiresAt ?? record.createdAt + APPROVAL_TTL_MS) <= now) {
+        record.status = "denied";
+        record.grantScope = "Deny";
+        record.resolvedAt = now;
+        return { expired: true as const };
       }
-      if (rec.highRisk && grantScope === "Always allow") {
-        throw new Error(
-          "PERMISSION_DENIED: Security policy forbids 'Always allow' on payments or sensitive PII actions."
-        );
-      }
-      rec.status = grantScope === "Deny" ? "denied" : "approved";
-      rec.grantScope = grantScope;
-      rec.resolvedAt = Date.now();
-      return { ...rec };
-    });
-
-    if (!updated.highRisk && (grantScope === "Always allow" || grantScope === "Allow for this site")) {
-      this.standingGrants.set(`${updated.connector}::${updated.target}`, grantScope);
-    }
-
-    this.store.logActivity(
+      record.status = grantScope === "Deny" ? "denied" : "approved";
+      record.grantScope = grantScope;
+      record.resolvedAt = now;
+      return { expired: false as const, record: { ...record, piiHighlights: record.piiHighlights.map((item) => ({ ...item })) } };
+    },
       "sentinel",
       "Sentinel Out-of-Band UI",
-      `用户裁决「${updated.title}」-> ${grantScope}`,
-      updated.status === "denied" ? "DENIED" : "APPROVED"
+      (result) => result.expired
+        ? `过期审批 ${approvalId} 已自动拒绝；没有执行外部动作`
+        : `用户裁决 ${approvalId}：${grantScope}；本版本没有外部动作执行器`,
+      (result) => result.expired ? "EXPIRED" : result.record.status === "denied" ? "DENIED" : "AUTHORIZED"
     );
-
+    if (outcome.expired) {
+      throw new Error("CONFLICT: This approval has expired and was denied.");
+    }
+    const updated = outcome.record;
     return updated;
   }
 
   public listPending(): ApprovalRecord[] {
-    return this.store.read().approvals.filter((a) => a.status === "pending");
+    this.expirePendingApprovals();
+    return this.store.read().approvals
+      .filter((record) => record.status === "pending")
+      .map((record) => ({ ...record, piiHighlights: record.piiHighlights.map((item) => ({ ...item })) }));
+  }
+
+  private requireText(value: unknown, field: string, maxLength: number): string {
+    if (typeof value !== "string" || !value.trim() || value.length > maxLength) {
+      throw new Error(`INVALID_INPUT: ${field} is missing or too long.`);
+    }
+    return value.trim();
+  }
+
+  private expirePendingApprovals(): void {
+    const now = Date.now();
+    const expiredIds = new Set(this.store.read().approvals
+      .filter((record) => record.status === "pending" && (record.expiresAt ?? record.createdAt + APPROVAL_TTL_MS) <= now)
+      .map((record) => record.approvalId));
+    if (expiredIds.size === 0) return;
+
+    this.store.mutateWithActivity((draft) => {
+      for (const record of draft.approvals) {
+        if (record.status !== "pending" || !expiredIds.has(record.approvalId)) continue;
+        record.status = "denied";
+        record.grantScope = "Deny";
+        record.resolvedAt = now;
+      }
+    },
+      "sentinel",
+      "Sentinel Policy",
+      "过期审批已自动拒绝；没有执行外部动作",
+      "EXPIRED"
+    );
   }
 }
