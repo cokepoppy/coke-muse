@@ -166,6 +166,7 @@ async function getTenantState(userId) {
     cwd: workDir,
     provider: 'muse-model-gateway',
     model: 'deepseek-flash',
+    maxTokens: 8192,
   });
   state = { key, home, sessions, harness };
   tenantSessions.set(key, state);
