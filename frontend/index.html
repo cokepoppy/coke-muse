@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Meta Muse — 像素级高保真复刻版 (Hatch Runtime + Sentinel)</title>
 <script src="https://cdn.tailwindcss.com/3.4.17"></script>
 <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -126,6 +126,37 @@
   .sheet-anim { animation: sheetUp 0.22s ease-out; }
 
   .hidden { display: none !important; }
+
+  /* Use the phone shell as a real full-screen layout on narrow viewports. */
+  @media (max-width: 767px) {
+    html, body.h-screen {
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+    body.h-screen { height: 100dvh; }
+    #global-topbar { display: none; }
+    #app-root { min-height: 0; }
+    .mobile-shell-outer {
+      height: 100%;
+      min-height: 0;
+      padding: 0;
+      align-items: stretch;
+      background: #FFFFFF;
+    }
+    .mobile-frame {
+      width: 100%;
+      max-width: none;
+      height: 100%;
+      max-height: none;
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    .mobile-notch { display: none; }
+  }
 </style>
 </head>
 <body class="h-screen flex flex-col overflow-hidden bg-[#FBF9F5]">
@@ -169,7 +200,7 @@
 
 
   <!-- TOP GLOBAL CHROME: VIEWPORT SWITCHER + HATCH VM STATUS -->
-  <header class="h-[52px] flex-shrink-0 bg-white border-b border-gray-200 px-3 sm:px-5 flex items-center justify-between gap-2 z-30">
+  <header id="global-topbar" class="h-[52px] flex-shrink-0 bg-white border-b border-gray-200 px-3 sm:px-5 flex items-center justify-between gap-2 z-30">
     <div class="flex items-center gap-2.5 min-w-0">
       <button id="btn-toggle-sidebar" onclick="toggleMobileSidebar()" class="lg:hidden p-1.5 rounded-lg hover:bg-gray-100 text-gray-600" title="切换侧边栏">
         <i data-lucide="panel-left" class="w-5 h-5"></i>
@@ -268,8 +299,11 @@ const INITIAL_WORKSPACE_FILES = {
   "memory/people/annie.md": `---\ndisplay_name: Annie\nrelationship: 伴侣\nsummary: 共同规划周末行程与家庭采购\n---\n\n# Annie\n\n## 关键事实\n- 纪念日：6 月 4 日\n- 最近联系：本周二，讨论孩子学校秋游表单与周末露营清单\n\n## 沟通偏好\n- 紧急事项优先发 WhatsApp，行程确认同步 Google Calendar`
 };
 
+const mobileViewportQuery = window.matchMedia('(max-width: 767px)');
+let lastAutoMobileMode = mobileViewportQuery.matches;
+
 const appState = {
-  viewportMode: 'desktop', // 'desktop' | 'mobile'
+  viewportMode: mobileViewportQuery.matches ? 'mobile' : 'desktop', // follows the viewport; desktop can preview mobile
   mobileSidebarOpen: false,
   activeView: 'chat', // 'chat' | 'feed' | 'ideas' | 'goals' | 'library' | 'space:<id>' | 'activity' | 'upcoming' | 'connectors'
   activeChatId: 'main',
@@ -745,10 +779,83 @@ function updateTopBar() {
 // ============================================================================
 
 function setViewportMode(mode) {
+  const uiState = captureViewportUiState();
   appState.viewportMode = mode;
   appState.mobileSidebarOpen = false;
   renderApp();
+  restoreViewportUiState(uiState);
 }
+
+function captureViewportUiState() {
+  const root = document.getElementById('app-root');
+  const seenKeys = new Map();
+  const fields = Array.from(root?.querySelectorAll('input, textarea, select') || [])
+    .map(field => {
+      const keyAttr = field.id ? 'id' : field.name ? 'name' : field.dataset.testid ? 'data-testid' : null;
+      if (!keyAttr) return null;
+      const key = keyAttr === 'data-testid' ? field.dataset.testid : field.getAttribute(keyAttr);
+      const compoundKey = `${keyAttr}:${key}`;
+      const occurrence = seenKeys.get(compoundKey) || 0;
+      seenKeys.set(compoundKey, occurrence + 1);
+      return {
+        keyAttr,
+        key,
+        occurrence,
+        value: field.value,
+        checked: 'checked' in field ? field.checked : undefined,
+        selectionStart: typeof field.selectionStart === 'number' ? field.selectionStart : null,
+        selectionEnd: typeof field.selectionEnd === 'number' ? field.selectionEnd : null,
+        selectionDirection: field.selectionDirection || 'none',
+        focused: field === document.activeElement,
+      };
+    })
+    .filter(Boolean);
+  const mainScroll = document.getElementById('main-scroll-area');
+  return {
+    fields,
+    mainScrollTop: mainScroll?.scrollTop || 0,
+    rootScrollTop: root?.scrollTop || 0,
+  };
+}
+
+function restoreViewportUiState(uiState) {
+  if (!uiState) return;
+  const root = document.getElementById('app-root');
+  for (const saved of uiState.fields) {
+    const field = Array.from(root?.querySelectorAll('input, textarea, select') || [])
+      .filter(candidate => candidate.getAttribute(saved.keyAttr) === saved.key)[saved.occurrence];
+    if (!field) continue;
+    field.value = saved.value;
+    if (saved.checked !== undefined) field.checked = saved.checked;
+    if (saved.focused) {
+      field.focus({ preventScroll: true });
+      if (saved.selectionStart !== null && typeof field.setSelectionRange === 'function') {
+        try { field.setSelectionRange(saved.selectionStart, saved.selectionEnd, saved.selectionDirection); } catch (e) {}
+      }
+    }
+  }
+  const mainScroll = document.getElementById('main-scroll-area');
+  if (mainScroll) mainScroll.scrollTop = uiState.mainScrollTop;
+  if (root) root.scrollTop = uiState.rootScrollTop;
+}
+
+function syncViewportMode() {
+  const isMobile = mobileViewportQuery.matches;
+  if (isMobile === lastAutoMobileMode) return;
+  lastAutoMobileMode = isMobile;
+  const uiState = captureViewportUiState();
+  appState.viewportMode = isMobile ? 'mobile' : 'desktop';
+  appState.mobileSidebarOpen = false;
+  renderApp();
+  restoreViewportUiState(uiState);
+}
+
+if (typeof mobileViewportQuery.addEventListener === 'function') {
+  mobileViewportQuery.addEventListener('change', syncViewportMode);
+} else {
+  mobileViewportQuery.addListener(syncViewportMode);
+}
+window.addEventListener('resize', syncViewportMode, { passive: true });
 
 function toggleMobileSidebar() {
   appState.mobileSidebarOpen = !appState.mobileSidebarOpen;
