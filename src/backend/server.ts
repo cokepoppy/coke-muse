@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { AuthAndTenantManager, DEMO_ACCOUNTS } from "./auth.js";
-import type { BrowserAction, GrantScope, SpaceRecord } from "./types.js";
+import type { BrowserAction, GrantScope, LibraryArtifactRecord, SpaceRecord } from "./types.js";
 
 const DEFAULT_PORT = Number(process.env.PORT ?? 8080);
 const SPACE_SCHEDULE_RULES = new Set(["手动维护", "工作日查看", "周末查看", "常驻置顶"]);
@@ -18,10 +18,23 @@ function boundedText(value: unknown, label: string, maxLength: number, allowEmpt
   return normalized;
 }
 
+function boundedContent(value: unknown): string {
+  if (typeof value !== "string") throw new Error("INVALID_INPUT: 产物内容格式不正确。");
+  if (Array.from(value).length > 30_000) throw new Error("INVALID_INPUT: 产物内容不能超过 30000 个字符。");
+  return value;
+}
+
 function safeSpaceSegment(raw: string): string {
   let value: string;
   try { value = decodeURIComponent(raw); } catch { throw new Error("INVALID_INPUT: Space 地址格式不正确。"); }
   if (!SAFE_SPACE_ID.test(value)) throw new Error("INVALID_INPUT: Space 地址格式不正确。");
+  return value;
+}
+
+function safeLibraryArtifactSegment(raw: string): string {
+  let value: string;
+  try { value = decodeURIComponent(raw); } catch { throw new Error("INVALID_INPUT: 文本产物地址格式不正确。"); }
+  if (!SAFE_SPACE_ID.test(value)) throw new Error("INVALID_INPUT: 文本产物地址格式不正确。");
   return value;
 }
 
@@ -119,6 +132,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
             agentName: ctx.workspace.getAgentName(),
             workspaceFiles: ctx.workspace.listFiles(),
             spaces: ctx.store.read().spaces,
+            libraryArtifacts: ctx.store.read().libraryArtifacts,
             pendingApprovals: ctx.sentinel.listPending(),
             activities: ctx.store.listActivities(50),
             chats: ctx.store.listChatConversations(),
@@ -153,6 +167,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
           agentName: ctx.workspace.getAgentName(),
           workspaceFiles: ctx.workspace.listFiles(),
           spaces: ctx.store.read().spaces,
+          libraryArtifacts: ctx.store.read().libraryArtifacts,
           pendingApprovals: ctx.sentinel.listPending(),
           activities: ctx.store.listActivities(50),
           chats: ctx.store.listChatConversations(),
@@ -163,6 +178,73 @@ export function createHatchServer(options?: ServerOptions): http.Server {
 
       if (method === "GET" && pathname === "/api/workspace/files") {
         sendJson(res, 200, { agentName: ctx.workspace.getAgentName(), files: ctx.workspace.listFiles() });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/library/artifacts") {
+        sendJson(res, 200, { artifacts: ctx.store.read().libraryArtifacts });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/library/artifacts") {
+        const body = await readJsonBody<Record<string, unknown>>(req, 160 * 1024);
+        const title = boundedText(body.title, "产物标题", 160);
+        const subtitle = boundedText(body.subtitle ?? "", "说明", 500, true);
+        const content = boundedContent(body.content ?? "");
+        const type = body.type ?? "DOC";
+        if (type !== "DOC" && type !== "NOTE") throw new Error("INVALID_INPUT: 当前只支持文档和笔记。");
+        const created = ctx.store.mutate((draft) => {
+          if (draft.libraryArtifacts.length >= 100) throw new Error("CONFLICT: 每个账号最多保存 100 个文本产物。");
+          const now = Date.now();
+          const artifact: LibraryArtifactRecord = {
+            artifactId: crypto.randomUUID(), type, title, subtitle, content,
+            createdAt: now, updatedAt: now,
+          };
+          draft.libraryArtifacts.unshift(artifact);
+          return artifact;
+        });
+        ctx.store.logActivity("workspace", "Library", `保存文本产物「${created.title}」`, "ARTIFACT");
+        sendJson(res, 200, created);
+        return;
+      }
+
+      const libraryArtifactPath = pathname.match(/^\/api\/library\/artifacts\/([^/]+)$/);
+      if (method === "PATCH" && libraryArtifactPath) {
+        const artifactId = safeLibraryArtifactSegment(libraryArtifactPath[1]);
+        const body = await readJsonBody<Record<string, unknown>>(req, 160 * 1024);
+        const updated = ctx.store.mutate((draft) => {
+          const artifact = draft.libraryArtifacts.find((candidate) => candidate.artifactId === artifactId);
+          if (!artifact) throw new Error("NOT_FOUND: Library artifact not found");
+          let changed = false;
+          if (Object.hasOwn(body, "title")) { artifact.title = boundedText(body.title, "产物标题", 160); changed = true; }
+          if (Object.hasOwn(body, "subtitle")) { artifact.subtitle = boundedText(body.subtitle, "说明", 500, true); changed = true; }
+          if (Object.hasOwn(body, "content")) { artifact.content = boundedContent(body.content); changed = true; }
+          if (Object.hasOwn(body, "type")) {
+            if (body.type !== "DOC" && body.type !== "NOTE") throw new Error("INVALID_INPUT: 当前只支持文档和笔记。");
+            artifact.type = body.type;
+            changed = true;
+          }
+          if (!changed) throw new Error("INVALID_INPUT: 没有可更新的产物字段。");
+          artifact.updatedAt = Date.now();
+          return artifact;
+        });
+        ctx.store.logActivity("workspace", "Library", `更新文本产物「${updated.title}」`, "ARTIFACT");
+        sendJson(res, 200, updated);
+        return;
+      }
+
+      if (method === "DELETE" && libraryArtifactPath) {
+        const artifactId = safeLibraryArtifactSegment(libraryArtifactPath[1]);
+        const removed = ctx.store.mutate((draft) => {
+          const index = draft.libraryArtifacts.findIndex((candidate) => candidate.artifactId === artifactId);
+          if (index < 0) throw new Error("NOT_FOUND: Library artifact not found");
+          const [artifact] = draft.libraryArtifacts.splice(index, 1);
+          draft.publishedArtifacts = (Array.isArray(draft.publishedArtifacts) ? draft.publishedArtifacts : [])
+            .filter((share) => share.artifactId !== artifactId);
+          return artifact;
+        });
+        ctx.store.logActivity("workspace", "Library", `删除文本产物「${removed.title}」`, "ARTIFACT");
+        sendJson(res, 200, { ok: true, artifactId });
         return;
       }
 
@@ -235,12 +317,6 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       if (method === "POST" && pathname === "/api/workspace/forget") {
         const body = await readJsonBody<{ topic: string }>(req);
         sendJson(res, 200, ctx.workspace.forgetTopic(body.topic ?? ""));
-        return;
-      }
-
-      if (method === "POST" && pathname === "/api/workspace/publish") {
-        const body = await readJsonBody<{ artifactId: string; title: string; content: string }>(req);
-        sendJson(res, 200, ctx.workspace.publishArtifactUuid(body.artifactId, body.title, body.content));
         return;
       }
 

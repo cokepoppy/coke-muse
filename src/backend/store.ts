@@ -37,6 +37,7 @@ function createInitialState(): PersistedState {
     spaces: [],
     approvals: [],
     activities: [],
+    libraryArtifacts: [],
     publishedArtifacts: [],
     chatConversations: [],
   };
@@ -76,6 +77,25 @@ export class HatchStateStore {
       }
       const initial = createInitialState();
       const migrated = { ...initial, ...loaded } as PersistedState;
+      const libraryArtifacts = Array.isArray(migrated.libraryArtifacts) ? migrated.libraryArtifacts : [];
+      migrated.libraryArtifacts = libraryArtifacts
+        .filter((artifact) => Boolean(
+          artifact
+          && typeof artifact === "object"
+          && typeof artifact.artifactId === "string"
+          && /^[a-zA-Z0-9_-]{1,100}$/.test(artifact.artifactId)
+          && typeof artifact.type === "string"
+          && ["DOC", "NOTE"].includes(artifact.type)
+          && typeof artifact.title === "string"
+          && artifact.title.length <= 160
+          && typeof artifact.subtitle === "string"
+          && artifact.subtitle.length <= 500
+          && typeof artifact.content === "string"
+          && Array.from(artifact.content).length <= 30_000
+          && Number.isFinite(artifact.createdAt)
+          && Number.isFinite(artifact.updatedAt)
+        ))
+        .slice(0, 100);
       const conversations = Array.isArray(migrated.chatConversations) ? migrated.chatConversations : [];
       migrated.chatConversations = conversations
         .filter((conversation) => Boolean(

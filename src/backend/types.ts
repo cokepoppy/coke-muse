@@ -66,6 +66,16 @@ export interface PublishedArtifact {
   createdAt: number;
 }
 
+export interface LibraryArtifactRecord {
+  artifactId: string;
+  type: "DOC" | "NOTE";
+  title: string;
+  subtitle: string;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface PersistedChatMessage {
   messageId: string;
   role: "user" | "assistant";
@@ -145,6 +155,7 @@ export interface PersistedState {
   spaces: SpaceRecord[];
   approvals: ApprovalRecord[];
   activities: ActivityItem[];
+  libraryArtifacts: LibraryArtifactRecord[];
   publishedArtifacts: PublishedArtifact[];
   chatConversations: PersistedChatConversation[];
 }

@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { HatchStateStore } from "./store.js";
-import type { PublishedArtifact } from "./types.js";
 
 function buildDefaultWorkspaceFiles(defaultAgentName: string): Record<string, string> {
   return {
@@ -211,20 +210,4 @@ export class HatchWorkspaceEngine {
     return messages.filter((m) => !banned.some((b) => m.toLowerCase().includes(b)));
   }
 
-  public publishArtifactUuid(artifactId: string, title: string, content: string): { shareUuid: string; url: string } {
-    const shareUuid = crypto.randomBytes(8).toString("hex");
-    const record: PublishedArtifact = {
-      shareUuid,
-      artifactId,
-      title,
-      content,
-      createdAt: Date.now(),
-    };
-    this.store.mutate((draft) => {
-      draft.publishedArtifacts.unshift(record);
-    });
-    const url = `/s/${shareUuid}`;
-    this.store.logActivity("workspace", "Artifact Publisher", `生成随机 UUID 公开分享页 ${url}（零标题泄露）`, "PUBLISHED");
-    return { shareUuid, url };
-  }
 }

@@ -280,8 +280,8 @@
     </div>
   </div>
 
-  <!-- ARTIFACT PREVIEW & PUBLISH MODAL -->
-  <div id="artifact-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-6">
+  <!-- TEXT ARTIFACT PREVIEW & EDITOR -->
+  <div id="artifact-modal" role="dialog" aria-modal="true" aria-labelledby="artifact-modal-title" onclick="if(event.target===this)closeArtifactModal()" onkeydown="if(event.key==='Escape')closeArtifactModal()" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-6">
     <div id="artifact-modal-card" class="sheet-anim w-full max-w-2xl max-h-[86vh] bg-white rounded-2xl shadow-2xl overflow-hidden border border-gray-200 flex flex-col">
       <!-- Populated dynamically -->
     </div>
@@ -555,7 +555,6 @@ const appState = {
       title: '秋游家长同意书 (Field Trip Permission Slip)',
       subtitle: '已从 Gmail 附件自动提取并预填监护人信息与过敏项',
       createdAt: '今天 09:14',
-      publishedUrl: null,
       content: `学生姓名：Leo Lin\n活动日期：2026 年 12 月 4 日（周五）08:30 – 15:30\n活动地点：加州科学院 (California Academy of Sciences)\n紧急联系人：Annie (+1 415-555-0192)\n饮食与过敏声明：无花生过敏（已核对 ~/USER.md）\n\n状态：已由 Muse 自动填表完成，等待家长审阅后通过 Gmail 发回班主任。`
     },
     {
@@ -564,7 +563,6 @@ const appState = {
       title: '东京 5 日赏枫与美食路线图',
       subtitle: '含直飞比价摘要、银杏最佳观赏时段与高分餐厅预约清单',
       createdAt: '3 天前',
-      publishedUrl: null,
       content: `Day 1：羽田抵达 → 银座入住 → 晚间东京站一番街\nDay 2：明治神宫外苑银杏大道 → 表参道咖啡巡礼 → 涩谷 Sky 日落\nDay 3：清澄白河 → 浅草寺 → 晴空塔夜景\nDay 4：镰仓一日游（江之电 + 湘南海岸）\nDay 5：秋叶原采购 → 机场免税店 → 返程`
     },
     {
@@ -573,7 +571,6 @@ const appState = {
       title: '个人早间简报播客：Today with Muse (04:32)',
       subtitle: '自动汇总日程冲突、天气与 3 篇 AI Agent 前沿动态',
       createdAt: '今天 07:45',
-      publishedUrl: null,
       content: `[00:00] 早上好！今天旧金山晴间多云，15°C。\n[00:45] 第一件重要事：Leo 的学校秋游同意书今天截止，我已经帮你填好 PDF 放在主对话流里。\n[02:10] 第二件：下周东京机票监测到 3 个直飞低价，需要在浏览器里过一下人机验证。\n[03:40] 最后，你的月度储蓄进度已达 72%，祝今天顺利！`
     }
   ],
@@ -1254,7 +1251,7 @@ function renderMessageBubble(msg) {
           <div class="px-3.5 py-2.5 flex items-center justify-between bg-white">
             <div class="flex items-center gap-2">
               <span class="px-1.5 py-0.5 rounded text-[10px] font-bold mono ${art.type === 'PDF' ? 'bg-red-600 text-white' : 'bg-blue-600 text-white'}">${art.type}</span>
-              <span class="text-xs font-medium text-gray-700 group-hover:text-blue-700">点击预览或一键发布</span>
+              <span class="text-xs font-medium text-gray-700 group-hover:text-blue-700">点击查看或编辑</span>
             </div>
             <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400"></i>
           </div>
@@ -1338,6 +1335,7 @@ function renderMessageBubble(msg) {
           <button onclick="toggleReaction('${msg.id}', '👍')" class="hover:scale-125 transition text-xs px-0.5">👍</button>
           <button onclick="toggleReaction('${msg.id}', '❤️')" class="hover:scale-125 transition text-xs px-0.5">❤️</button>
           <button onclick="toggleReaction('${msg.id}', '😱')" class="hover:scale-125 transition text-xs px-0.5">😱</button>
+          ${!isUser && msg.text ? `<button onclick="saveMessageToLibrary('${msg.id}')" title="保存到 Library" class="text-[10px] text-blue-600 hover:text-blue-800 pl-1 border-l border-gray-200">保存</button>` : ''}
           ${isUser ? `<button onclick="deleteOwnMessage('${msg.id}')" class="text-[10px] text-red-500 hover:text-red-700 pl-1 border-l border-gray-200" title="删除自己发送的消息">删</button>` : ''}
         </div>
       </div>
@@ -1498,33 +1496,43 @@ function renderGoalsView() {
 function renderLibraryView() {
   const files = Object.keys(appState.workspaceFiles);
   const currentContent = appState.workspaceFiles[appState.activeWorkspaceFile] || '';
+  const artifactStorageCopy = liveBackendMode
+    ? '纯文本产物保存在当前账号的 Mac 本机数据中。'
+    : '离线预览只保留页面状态，连接本机服务后才会持久化。';
+  const artifactDate = value => Number.isFinite(Number(value)) && typeof value !== 'string'
+    ? new Date(Number(value)).toLocaleString()
+    : String(value || '本机记录');
   return `
     <div class="max-w-4xl mx-auto p-5 space-y-5">
       <div class="flex items-center gap-2 border-b border-gray-200 pb-3">
-        <button onclick="setLibrarySubTab('artifacts')" class="px-4 py-1.5 rounded-full text-xs font-semibold transition ${appState.librarySubTab === 'artifacts' ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}">产物与媒体 (${appState.artifacts.length})</button>
+        <button onclick="setLibrarySubTab('artifacts')" class="px-4 py-1.5 rounded-full text-xs font-semibold transition ${appState.librarySubTab === 'artifacts' ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}">文本产物 (${appState.artifacts.length})</button>
         <button onclick="setLibrarySubTab('workspace')" class="px-4 py-1.5 rounded-full text-xs font-semibold transition ${appState.librarySubTab === 'workspace' ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}">工作区明文文件 ~/ (${files.length})</button>
       </div>
 
       ${appState.librarySubTab === 'artifacts' ? `
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div class="flex items-center justify-between gap-3">
+          <p class="text-xs text-gray-500">${artifactStorageCopy}</p>
+          <button onclick="openArtifactEditor()" class="flex-shrink-0 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition">新建文档</button>
+        </div>
+        ${!liveBackendMode && appState.artifacts.length ? '<div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">以下是离线预览示例，不代表真实生成的附件或媒体。</div>' : ''}
+        ${appState.artifacts.length ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           ${appState.artifacts.map(art => `
             <div class="p-4 rounded-2xl bg-white border border-gray-200/90 hover:border-blue-300 shadow-xs flex flex-col justify-between gap-3 transition">
               <div>
                 <div class="flex items-center justify-between mb-2">
                   <span class="px-2 py-0.5 rounded text-[10.5px] font-bold mono ${art.type === 'PDF' ? 'bg-red-600 text-white' : art.type === 'AUDIO' ? 'bg-purple-600 text-white' : 'bg-blue-600 text-white'}">${art.type}</span>
-                  <span class="text-[11px] text-gray-400">${escapeHtml(art.createdAt)}</span>
+                  <span class="text-[11px] text-gray-400">${escapeHtml(artifactDate(art.createdAt))}</span>
                 </div>
                 <h3 class="text-[14.5px] font-bold text-gray-900">${escapeHtml(art.title)}</h3>
                 <p class="text-xs text-gray-500 mt-1">${escapeHtml(art.subtitle)}</p>
-                ${art.publishedUrl ? `<div class="mt-2 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 mono truncate">已发布：${escapeHtml(art.publishedUrl)}</div>` : ''}
               </div>
               <div class="flex items-center gap-2 pt-2 border-t border-gray-100">
                 <button onclick="openArtifactModal('${art.id}')" class="flex-1 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-semibold transition">查看详情</button>
-                <button onclick="requestPublishArtifact('${art.id}')" class="px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold transition">单次审批发布</button>
+                <button onclick="deleteLibraryArtifact('${art.id}')" class="px-3 py-1.5 rounded-xl bg-white border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold transition">删除</button>
               </div>
             </div>
           `).join('')}
-        </div>
+        </div>` : '<div class="p-8 rounded-2xl bg-white border border-dashed border-gray-300 text-center"><p class="text-sm font-semibold text-gray-700">Library 里还没有文档</p><p class="text-xs text-gray-500 mt-1">创建一篇文本产物后，可以在这里查看、编辑和删除。</p></div>'}
       ` : `
         <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
           <div class="md:col-span-4 space-y-1">
@@ -2048,13 +2056,6 @@ function resolveApproval(decision) {
     showToast(`已拒绝：${apr.title}`, 'danger');
   } else {
     addActivity('sentinel', 'Sentinel Policy', `用户以 [${decision}] 放行「${apr.title}」，hatch-authd 已在出口完成代理令牌替换`, 'APPROVED');
-    if (apr.publishArtifactId) {
-      const art = appState.artifacts.find(a => a.id === apr.publishArtifactId);
-      if (art) {
-        const uuid = Math.random().toString(36).slice(2, 10);
-        art.publishedUrl = `https://muse.ai/s/${uuid}`;
-      }
-    }
     pushMuseBubbles(chat, [apr.onApproveMsg || `已获 Sentinel [${decision}] 放行并执行完成！`]);
     showToast(`Sentinel 已放行 (${decision})`, 'sentinel');
   }
@@ -2380,49 +2381,141 @@ function openArtifactModal(artId) {
     <div class="px-5 py-3.5 border-b border-gray-200 flex items-center justify-between bg-[#FBF9F5]">
       <div class="flex items-center gap-2 min-w-0">
         <span class="px-2 py-0.5 rounded text-[10px] font-bold mono bg-gray-900 text-white">${art.type}</span>
-        <span class="text-sm font-bold text-gray-900 truncate">${escapeHtml(art.title)}</span>
+        <span id="artifact-modal-title" class="text-sm font-bold text-gray-900 truncate">${escapeHtml(art.title)}</span>
       </div>
       <button onclick="closeArtifactModal()" class="p-1 rounded-lg hover:bg-gray-200 text-gray-500">
         <i data-lucide="x" class="w-4 h-4"></i>
       </button>
     </div>
     <div class="p-5 overflow-y-auto flex-1 space-y-4">
+      ${!liveBackendMode ? '<div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">离线预览示例内容，不代表真实生成的附件或已执行的外部动作。</div>' : ''}
+      <p class="text-xs text-gray-500">${escapeHtml(art.subtitle || '本机文本产物')}</p>
       <pre class="whitespace-pre-wrap font-sans text-[14px] leading-relaxed text-gray-800 bg-gray-50 p-4 rounded-2xl border border-gray-200">${escapeHtml(art.content)}</pre>
-      ${art.publishedUrl ? `<div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 mono">公开分享链接（随机 UUID，零 DNS 标题泄露）：${escapeHtml(art.publishedUrl)}</div>` : ''}
     </div>
     <div class="px-5 py-3 border-t border-gray-200 flex items-center justify-end gap-2 bg-white">
       <button onclick="closeArtifactModal()" class="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-semibold text-gray-700">关闭</button>
-      <button onclick="closeArtifactModal(); requestPublishArtifact('${art.id}')" class="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold">发起单次发布审批</button>
+      <button onclick="openArtifactEditor('${art.id}')" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">编辑</button>
     </div>
   `;
   modal.classList.remove('hidden');
   if (window.lucide) window.lucide.createIcons();
 }
 
+function openArtifactEditor(artifactId = null) {
+  const artifact = artifactId ? appState.artifacts.find(item => item.id === artifactId) : null;
+  if (artifactId && !artifact) return;
+  artifactEditorId = artifact?.id || null;
+  const modal = document.getElementById('artifact-modal');
+  const card = document.getElementById('artifact-modal-card');
+  if (!modal || !card) return;
+  const persistenceCopy = liveBackendMode
+    ? '文本产物保存在此账号的 Mac 本机数据文件中。'
+    : '离线预览只保留页面状态；连接本机服务后才会写入账号数据。';
+  const selectedType = ['NOTE', 'DOC'].includes(artifact?.type) ? artifact.type : 'DOC';
+  card.innerHTML = `
+    <div class="px-5 py-4 border-b border-gray-200 flex items-center justify-between gap-3">
+      <div><h2 id="artifact-modal-title" class="text-base font-bold text-gray-900">${artifact ? '编辑文本产物' : '新建文本产物'}</h2><p class="text-xs text-gray-500 mt-1">${persistenceCopy}</p></div>
+      <button onclick="closeArtifactModal()" class="w-8 h-8 rounded-full text-gray-500 hover:bg-gray-100" aria-label="关闭">✕</button>
+    </div>
+    <div class="p-5 space-y-4 overflow-y-auto flex-1">
+      <div class="grid grid-cols-[120px_1fr] gap-3">
+        <label class="block"><span class="block text-xs font-semibold text-gray-700 mb-1.5">类型</span><select id="artifact-form-type" class="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-sm bg-white"><option value="DOC" ${selectedType === 'DOC' ? 'selected' : ''}>文档</option><option value="NOTE" ${selectedType === 'NOTE' ? 'selected' : ''}>笔记</option></select></label>
+        <label class="block"><span class="block text-xs font-semibold text-gray-700 mb-1.5">标题</span><input id="artifact-form-title" maxlength="160" value="${escapeHtml(artifact?.title || '')}" placeholder="例如：旅行计划草案" class="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-sm focus:outline-none focus:border-blue-500"></label>
+      </div>
+      <label class="block"><span class="block text-xs font-semibold text-gray-700 mb-1.5">说明</span><input id="artifact-form-subtitle" maxlength="500" value="${escapeHtml(artifact?.subtitle || '')}" placeholder="可选" class="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-sm focus:outline-none focus:border-blue-500"></label>
+      <label class="block"><span class="block text-xs font-semibold text-gray-700 mb-1.5">内容</span><textarea id="artifact-form-content" maxlength="30000" rows="14" placeholder="在这里记录文本内容" class="w-full px-3 py-3 rounded-2xl bg-[#FBF9F5] border border-gray-200 mono text-[12.5px] leading-relaxed focus:outline-none focus:border-blue-400">${escapeHtml(artifact?.content || '')}</textarea><span class="block text-[11px] text-gray-400 mt-1">最多 30000 个字符；当前 Library 保存文本，不代表已生成 PDF 或音频文件。</span></label>
+      <p id="artifact-form-error" class="hidden text-xs text-red-700" role="alert"></p>
+    </div>
+    <div class="px-5 py-3 border-t border-gray-200 flex items-center justify-end gap-2 bg-white">
+      <button onclick="closeArtifactModal()" class="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-semibold text-gray-700">取消</button>
+      <button id="artifact-form-save" onclick="saveLibraryArtifact()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">保存</button>
+    </div>
+  `;
+  modal.classList.remove('hidden');
+  document.getElementById('artifact-form-title')?.focus();
+}
+
 function closeArtifactModal() {
   const modal = document.getElementById('artifact-modal');
   if (modal) modal.classList.add('hidden');
+  artifactEditorId = null;
 }
 
-function requestPublishArtifact(artId) {
-  const art = appState.artifacts.find(a => a.id === artId);
-  if (!art) return;
-  enqueueApproval({
-    id: 'apr-pub-' + Date.now(),
-    title: `公开发布产物「${art.title}」`,
-    connector: 'Artifact Publisher',
-    actionType: '单次公开分享（永不持久化自动发布）',
-    target: 'muse.ai/s/<random-uuid>',
-    tainted: false,
-    taintReason: '按 Muse 规范，每次发布与后续更新均须全新单次确认；复刻版强制使用随机 UUID 路径，彻底规避被动 DNS 标题泄露。',
-    piiHighlights: [
-      { label: '发布范围', value: '持随机链接者可见（不含会话标题）' }
-    ],
-    isPayment: true,
-    publishArtifactId: art.id,
-    summary: '为该产物生成一次性随机 UUID 公开预览页。',
-    onApproveMsg: `✅ 产物「${art.title}」已通过单次审批发布，可在 Library 卡片查看随机 UUID 链接。`
-  });
+async function saveLibraryArtifact() {
+  const title = document.getElementById('artifact-form-title')?.value?.trim() || '';
+  const subtitle = document.getElementById('artifact-form-subtitle')?.value?.trim() || '';
+  const content = document.getElementById('artifact-form-content')?.value || '';
+  const type = document.getElementById('artifact-form-type')?.value || 'DOC';
+  const errorEl = document.getElementById('artifact-form-error');
+  if (!title || Array.from(title).length > 160) {
+    if (errorEl) { errorEl.textContent = '标题不能为空且最多 160 个字符。'; errorEl.classList.remove('hidden'); }
+    return;
+  }
+  if (Array.from(subtitle).length > 500 || Array.from(content).length > 30_000) {
+    if (errorEl) { errorEl.textContent = '说明或内容超出长度限制。'; errorEl.classList.remove('hidden'); }
+    return;
+  }
+  if (!artifactEditorId && appState.artifacts.length >= 100) {
+    if (errorEl) { errorEl.textContent = '每个账号最多保存 100 个文本产物。'; errorEl.classList.remove('hidden'); }
+    return;
+  }
+  const payload = { title, subtitle, content, type };
+  const editingId = artifactEditorId;
+  try {
+    let record;
+    if (liveBackendMode) {
+      record = await apiJson(editingId ? `/api/library/artifacts/${encodeURIComponent(editingId)}` : '/api/library/artifacts', {
+        method: editingId ? 'PATCH' : 'POST', body: JSON.stringify(payload)
+      });
+    } else if (editingId) {
+      record = { ...appState.artifacts.find(item => item.id === editingId), ...payload, updatedAt: Date.now() };
+    } else {
+      const now = Date.now();
+      record = { artifactId: `artifact-${now}`, ...payload, createdAt: now, updatedAt: now };
+    }
+    applyLibraryArtifact(record);
+    closeArtifactModal();
+    if (liveBackendMode) await refreshBackendActivities();
+    renderApp();
+    showToast(editingId ? '文本产物已保存' : '文本产物已创建');
+  } catch (err) {
+    if (errorEl) { errorEl.textContent = err.message || '文本产物保存失败。'; errorEl.classList.remove('hidden'); }
+  }
+}
+
+async function deleteLibraryArtifact(artifactId) {
+  const artifact = appState.artifacts.find(item => item.id === artifactId);
+  if (!artifact || !window.confirm(`删除文本产物「${artifact.title}」？此操作无法撤销。`)) return;
+  try {
+    if (liveBackendMode) await apiJson(`/api/library/artifacts/${encodeURIComponent(artifactId)}`, { method: 'DELETE' });
+    appState.artifacts = appState.artifacts.filter(item => item.id !== artifactId);
+    if (liveBackendMode) await refreshBackendActivities();
+    renderApp();
+    showToast('文本产物已删除');
+  } catch (err) { showToast(err.message || '文本产物删除失败。', 'danger'); }
+}
+
+async function saveMessageToLibrary(messageId) {
+  const chat = appState.chats[appState.activeChatId] || appState.chats.main;
+  const message = chat.messages.find(item => item.id === messageId && item.sender === 'muse' && item.type === 'text');
+  if (!message?.text) return;
+  if (appState.artifacts.length >= 100) { showToast('每个账号最多保存 100 个文本产物。', 'danger'); return; }
+  const now = Date.now();
+  const payload = {
+    type: 'DOC',
+    title: `对话摘录 ${new Date(now).toLocaleString()}`,
+    subtitle: '从对话中保存的文本回复',
+    content: message.text,
+  };
+  try {
+    const record = liveBackendMode
+      ? await apiJson('/api/library/artifacts', { method: 'POST', body: JSON.stringify(payload) })
+      : { artifactId: `artifact-${now}`, ...payload, createdAt: now, updatedAt: now };
+    applyLibraryArtifact(record);
+    if (liveBackendMode) await refreshBackendActivities();
+    renderApp();
+    showToast('回复已保存到 Library');
+  } catch (err) { showToast(err.message || '保存到 Library 失败。', 'danger'); }
 }
 
 function toggleFeedEnabled() {
@@ -2739,6 +2832,7 @@ window.addEventListener('DOMContentLoaded', () => {
 let liveBackendMode = false;
 let currentUser = null;
 let spaceEditorId = null;
+let artifactEditorId = null;
 
 async function apiJson(url, opts = {}) {
   const res = await fetch(url, {
@@ -2797,6 +2891,31 @@ function mapSpaceRecord(record) {
   };
 }
 
+function mapLibraryArtifact(record) {
+  if (!record || typeof record !== 'object') return null;
+  const id = typeof record.artifactId === 'string' ? record.artifactId : record.id;
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(id)) return null;
+  const supportedTypes = ['DOC', 'NOTE', 'PDF', 'AUDIO'];
+  return {
+    id,
+    type: supportedTypes.includes(record.type) ? record.type : 'DOC',
+    title: String(record.title || '未命名文本产物').slice(0, 160),
+    subtitle: String(record.subtitle || '').slice(0, 500),
+    content: typeof record.content === 'string' ? record.content.slice(0, 60_000) : '',
+    createdAt: record.createdAt || Date.now(),
+    updatedAt: Number(record.updatedAt) || Number(record.createdAt) || Date.now(),
+  };
+}
+
+function applyLibraryArtifact(record) {
+  const artifact = mapLibraryArtifact(record);
+  if (!artifact) throw new Error('服务端返回了无效的文本产物记录。');
+  const index = appState.artifacts.findIndex(item => item.id === artifact.id);
+  if (index >= 0) appState.artifacts[index] = artifact;
+  else appState.artifacts.unshift(artifact);
+  return artifact;
+}
+
 function applySpaceRecord(record) {
   const space = mapSpaceRecord(record);
   if (!space) throw new Error('服务端返回了无效的 Space 记录。');
@@ -2847,6 +2966,9 @@ function hydrateFromBackend(payload) {
   }
   if (Array.isArray(payload.spaces)) {
     appState.spaces = payload.spaces.map(mapSpaceRecord).filter(Boolean);
+  }
+  if (Array.isArray(payload.libraryArtifacts)) {
+    appState.artifacts = payload.libraryArtifacts.map(mapLibraryArtifact).filter(Boolean);
   }
   if (Array.isArray(payload.pendingApprovals)) {
     appState.sentinelQueue = payload.pendingApprovals.map(a => ({

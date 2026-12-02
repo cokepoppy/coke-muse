@@ -79,8 +79,10 @@ DeepSeek 官方文档当前列出的 OpenAI 格式 Base URL 为 `https://api.dee
 5. 聊天记录、工作区与用户状态的安全持久化。
 6. Sentinel 审批、一次性授权和审计。
 7. Browser User 独立浏览器容器与手动接管。
-8. Spaces、Library 和产物发布等独立能力。
-9. Mac 本机部署与仅转发用途的 VPS 隧道。
+8. Spaces 本机管理和手动清单。
+9. Library 的账号级文本产物持久化、编辑与删除。
+10. 产物公开分享：作为独立功能接入 Sentinel 单次审批和随机链接读取。
+11. Mac 本机部署与仅转发用途的 VPS 隧道。
 
 每项功能都在自己的分支上完成，再合并到 `main`；一次只推进一个功能。
 
