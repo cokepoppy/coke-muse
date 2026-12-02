@@ -883,7 +883,7 @@ function createSideChat() {
     title: `分支任务 #${num}`,
     permanent: false,
     updatedAt: '刚刚',
-    messages: [
+    messages: liveBackendMode ? [] : [
       {
         id: 'm-' + Date.now(),
         sender: 'muse',
@@ -2594,6 +2594,34 @@ function hydrateFromBackend(payload) {
   appState.agentName = payload.agentName || 'Muse';
   appState.weeklyTokensUsed = payload.user.weeklyTokensUsed ?? 68.4;
   appState.weeklyTokensCap = payload.user.weeklyTokensCap ?? 100;
+  if (Array.isArray(payload.chats)) {
+    const restoredChats = Object.create(null);
+    for (const conversation of payload.chats) {
+      const id = conversation?.conversationId;
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)
+        || ['__proto__', 'constructor', 'prototype'].includes(id)
+        || !Array.isArray(conversation.messages)) continue;
+      restoredChats[id] = {
+        id,
+        title: id === 'main' ? '主对话流' : String(conversation.title || '新对话').slice(0, 72),
+        permanent: id === 'main',
+        updatedAt: conversation.updatedAt || Date.now(),
+        messages: conversation.messages
+          .filter(message => message && ['user', 'assistant'].includes(message.role) && typeof message.content === 'string')
+          .map(message => ({
+            id: String(message.messageId || ''),
+            sender: message.role === 'user' ? 'user' : 'muse',
+            type: 'text',
+            text: message.content.slice(0, 12_000),
+            time: new Date(Number(message.createdAt) || Date.now()).toTimeString().slice(0, 5),
+            reactions: [],
+          })),
+      };
+    }
+    if (!restoredChats.main) restoredChats.main = { id: 'main', title: '主对话流', permanent: true, messages: [] };
+    appState.chats = restoredChats;
+    if (!appState.chats[appState.activeChatId]) appState.activeChatId = 'main';
+  }
   if (payload.workspaceFiles && Object.keys(payload.workspaceFiles).length > 0) {
     appState.workspaceFiles = payload.workspaceFiles;
     if (!appState.workspaceFiles[appState.activeWorkspaceFile]) {

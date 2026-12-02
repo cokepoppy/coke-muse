@@ -17,16 +17,7 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown, extra
   res.end(payload);
 }
 
-async function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  const text = Buffer.concat(chunks).toString("utf-8").trim();
-  return (text ? JSON.parse(text) : {}) as T;
-}
-
-async function readJsonBodyLimited<T>(req: http.IncomingMessage, maxBytes: number): Promise<T> {
+async function readJsonBody<T>(req: http.IncomingMessage, maxBytes = 1024 * 1024): Promise<T> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   let tooLarge = false;
@@ -112,6 +103,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
             spaces: ctx.store.read().spaces,
             pendingApprovals: ctx.sentinel.listPending(),
             activities: ctx.store.listActivities(50),
+            chats: ctx.store.listChatConversations(),
             browserState: ctx.browser.getState(),
           },
           { "Set-Cookie": `muse_session=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax` }
@@ -145,6 +137,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
           spaces: ctx.store.read().spaces,
           pendingApprovals: ctx.sentinel.listPending(),
           activities: ctx.store.listActivities(50),
+          chats: ctx.store.listChatConversations(),
           browserState: ctx.browser.getState(),
         });
         return;
@@ -156,7 +149,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       }
 
       if (method === "POST" && pathname === "/api/chat") {
-        const body = await readJsonBodyLimited<{ conversationId?: string; message?: string }>(req, 20 * 1024);
+        const body = await readJsonBody<{ conversationId?: string; message?: string }>(req, 20 * 1024);
         const conversationId = body.conversationId ?? "";
         const message = body.message?.trim() ?? "";
         if (!/^[a-zA-Z0-9_-]{1,80}$/.test(conversationId) || !message || message.length > 12_000) {
@@ -200,8 +193,14 @@ export function createHatchServer(options?: ServerOptions): http.Server {
             sendJson(res, 502, { error: "DSH 暂时无法生成回复，请稍后重试。" });
             return;
           }
+          const responseLimit = 12_000;
+          const truncationNote = "\n\n[此回复过长，已截断；可以继续追问。]";
+          const assistantMessage = runtimeData.message.length > responseLimit
+            ? runtimeData.message.slice(0, responseLimit - truncationNote.length) + truncationNote
+            : runtimeData.message;
+          ctx.store.saveChatTurn(conversationId, message, assistantMessage);
           ctx.store.logActivity("agent", "Muse DSH Runtime", "完成一轮真实模型对话", "REPLY");
-          sendJson(res, 200, { sessionId: runtimeData.sessionId, message: runtimeData.message });
+          sendJson(res, 200, { sessionId: runtimeData.sessionId, message: assistantMessage });
         } catch {
           sendJson(res, 502, { error: "DSH 暂时无法生成回复，请稍后重试。" });
         }

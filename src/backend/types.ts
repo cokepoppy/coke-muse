@@ -64,6 +64,20 @@ export interface PublishedArtifact {
   createdAt: number;
 }
 
+export interface PersistedChatMessage {
+  messageId: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: number;
+}
+
+export interface PersistedChatConversation {
+  conversationId: string;
+  title: string;
+  messages: PersistedChatMessage[];
+  updatedAt: number;
+}
+
 export interface IdeaBanditArm {
   ideaId: string;
   title: string;
@@ -117,4 +131,5 @@ export interface PersistedState {
   approvals: ApprovalRecord[];
   activities: ActivityItem[];
   publishedArtifacts: PublishedArtifact[];
+  chatConversations: PersistedChatConversation[];
 }

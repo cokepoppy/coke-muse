@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { AccessibilityBrowserSubAgent } from "./browserSubAgent.js";
 import { HatchWorkspaceEngine } from "./hatchRuntime.js";
@@ -67,7 +68,14 @@ export class AuthAndTenantManager {
   private readonly sandboxes = new Map<string, UserSandboxContext>();
 
   constructor(rootWorkspaceDir?: string) {
-    this.rootWorkspaceDir = path.resolve(rootWorkspaceDir ?? path.join(process.cwd(), "workspace", "users"));
+    const requestedRoot = path.resolve(rootWorkspaceDir ?? path.join(process.cwd(), "workspace", "users"));
+    fs.mkdirSync(requestedRoot, { recursive: true, mode: 0o700 });
+    const rootStat = fs.lstatSync(requestedRoot);
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+      throw new Error("PERMISSION_DENIED: Tenant root must be a private real directory.");
+    }
+    fs.chmodSync(requestedRoot, 0o700);
+    this.rootWorkspaceDir = fs.realpathSync(requestedRoot);
   }
 
   public toPublicUser(acc: DemoAccount): PublicUserProfile {
@@ -114,8 +122,16 @@ export class AuthAndTenantManager {
     if (existing) return existing;
 
     const userRoot = path.join(this.rootWorkspaceDir, acc.userId);
-    const store = new HatchStateStore(path.join(userRoot, "hatch_state.json"));
-    const workspace = new HatchWorkspaceEngine(store, path.join(userRoot, "home"), acc.defaultAgentName);
+    fs.mkdirSync(userRoot, { recursive: true, mode: 0o700 });
+    const userRootStat = fs.lstatSync(userRoot);
+    const realUserRoot = fs.realpathSync(userRoot);
+    if (!userRootStat.isDirectory() || userRootStat.isSymbolicLink()
+      || !realUserRoot.startsWith(this.rootWorkspaceDir + path.sep)) {
+      throw new Error("PERMISSION_DENIED: Tenant data directory is not isolated.");
+    }
+    fs.chmodSync(realUserRoot, 0o700);
+    const store = new HatchStateStore(path.join(realUserRoot, "hatch_state.json"));
+    const workspace = new HatchWorkspaceEngine(store, path.join(realUserRoot, "home"), acc.defaultAgentName);
     const sentinel = new SentinelPolicyEngine(store);
     const browser = new AccessibilityBrowserSubAgent();
 

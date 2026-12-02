@@ -33,9 +33,20 @@ export class HatchWorkspaceEngine {
   constructor(store: HatchStateStore, workspaceDir?: string, defaultAgentName = "Muse") {
     this.store = store;
     this.defaultAgentName = defaultAgentName;
-    this.workspaceDir = path.resolve(workspaceDir ?? path.join(process.cwd(), "workspace"));
-    fs.mkdirSync(this.workspaceDir, { recursive: true });
+    const requestedRoot = path.resolve(workspaceDir ?? path.join(process.cwd(), "workspace"));
+    fs.mkdirSync(requestedRoot, { recursive: true, mode: 0o700 });
+    const rootStat = fs.lstatSync(requestedRoot);
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+      throw new Error("PERMISSION_DENIED: Workspace root must be a private real directory.");
+    }
+    this.workspaceDir = fs.realpathSync(requestedRoot);
+    fs.chmodSync(this.workspaceDir, 0o700);
     this.bootstrapFiles();
+  }
+
+  private isInsideWorkspace(candidate: string): boolean {
+    const relative = path.relative(this.workspaceDir, candidate);
+    return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
   }
 
   private bootstrapFiles(): void {
@@ -43,23 +54,83 @@ export class HatchWorkspaceEngine {
     for (const [rel, content] of Object.entries(defaults)) {
       const full = this.safePath(rel);
       if (!fs.existsSync(full)) {
-        fs.mkdirSync(path.dirname(full), { recursive: true });
-        fs.writeFileSync(full, content, "utf-8");
+        this.writePrivateFile(full, content);
       }
     }
   }
 
   private safePath(relPath: string): string {
-    const cleaned = relPath.replace(/^\/+/, "");
-    const normalized = path.normalize(cleaned);
-    if (normalized.split(path.sep).includes("..")) {
+    if (typeof relPath !== "string" || !relPath || relPath.includes("\0") || relPath.length > 240) {
+      throw new Error("PERMISSION_DENIED: Invalid workspace path.");
+    }
+    const slashPath = relPath.replace(/\\/g, "/");
+    const segments = slashPath.split("/");
+    if (slashPath.startsWith("/") || slashPath.startsWith("~")
+      || segments.some((segment) => !segment || segment === "." || segment === "..")) {
       throw new Error("PERMISSION_DENIED: Path traversal outside Hatch workspace is strictly forbidden.");
     }
-    const target = path.resolve(this.workspaceDir, normalized);
-    if (target !== this.workspaceDir && !target.startsWith(this.workspaceDir + path.sep)) {
-      throw new Error("PERMISSION_DENIED: Access outside ~/workspace is blocked.");
+    if (!segments[segments.length - 1].endsWith(".md")) {
+      throw new Error("PERMISSION_DENIED: Only Markdown workspace files are available.");
     }
+
+    const target = path.resolve(this.workspaceDir, ...segments);
+    if (!this.isInsideWorkspace(target)) throw new Error("PERMISSION_DENIED: Access outside ~/workspace is blocked.");
+    let cursor = this.workspaceDir;
+    segments.forEach((segment, index) => {
+      cursor = path.join(cursor, segment);
+      let stat: fs.Stats;
+      try {
+        stat = fs.lstatSync(cursor);
+      } catch (error) {
+        if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return;
+        throw error;
+      }
+      if (stat.isSymbolicLink()) throw new Error("PERMISSION_DENIED: Workspace symlinks are not allowed.");
+      if (index < segments.length - 1 && !stat.isDirectory()) {
+        throw new Error("PERMISSION_DENIED: Workspace path parent must be a directory.");
+      }
+      if (index === segments.length - 1 && !stat.isFile()) {
+        throw new Error("PERMISSION_DENIED: Workspace path must refer to a regular file.");
+      }
+      if (index < segments.length - 1) fs.chmodSync(cursor, 0o700);
+      else fs.chmodSync(cursor, 0o600);
+      if (!this.isInsideWorkspace(fs.realpathSync(cursor))) {
+        throw new Error("PERMISSION_DENIED: Resolved workspace path escaped its tenant root.");
+      }
+    });
     return target;
+  }
+
+  private ensureParentDirectories(fullPath: string): void {
+    const relativeParent = path.relative(this.workspaceDir, path.dirname(fullPath));
+    let cursor = this.workspaceDir;
+    for (const segment of relativeParent ? relativeParent.split(path.sep) : []) {
+      cursor = path.join(cursor, segment);
+      try {
+        fs.lstatSync(cursor);
+      } catch (error) {
+        if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) throw error;
+        fs.mkdirSync(cursor, { mode: 0o700 });
+      }
+      const stat = fs.lstatSync(cursor);
+      if (!stat.isDirectory() || stat.isSymbolicLink() || !this.isInsideWorkspace(fs.realpathSync(cursor))) {
+        throw new Error("PERMISSION_DENIED: Workspace directory path is unsafe.");
+      }
+      fs.chmodSync(cursor, 0o700);
+    }
+  }
+
+  private writePrivateFile(fullPath: string, content: string): void {
+    this.ensureParentDirectories(fullPath);
+    const temporaryPath = `${fullPath}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+    try {
+      fs.writeFileSync(temporaryPath, content, { encoding: "utf-8", mode: 0o600, flag: "wx" });
+      fs.renameSync(temporaryPath, fullPath);
+      fs.chmodSync(fullPath, 0o600);
+    } catch (error) {
+      try { fs.unlinkSync(temporaryPath); } catch {}
+      throw error;
+    }
   }
 
   public listFiles(): Record<string, string> {
@@ -67,11 +138,14 @@ export class HatchWorkspaceEngine {
     const walk = (dir: string): void => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) continue;
         if (entry.isDirectory()) {
+          fs.chmodSync(full, 0o700);
           walk(full);
-        } else if (entry.isFile() && entry.name.endsWith(".md")) {
+        } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
           const rel = path.relative(this.workspaceDir, full).replace(/\\/g, "/");
-          result[rel] = fs.readFileSync(full, "utf-8");
+          fs.chmodSync(full, 0o600);
+          result[rel] = fs.readFileSync(this.safePath(rel), "utf-8");
         }
       }
     };
@@ -89,8 +163,10 @@ export class HatchWorkspaceEngine {
 
   public writeFile(relPath: string, content: string): { path: string; agentName: string } {
     const full = this.safePath(relPath);
-    fs.mkdirSync(path.dirname(full), { recursive: true });
-    fs.writeFileSync(full, content, "utf-8");
+    if (typeof content !== "string" || Buffer.byteLength(content, "utf-8") > 256 * 1024) {
+      throw new Error("INVALID_INPUT: Workspace file content exceeds the 256 KB limit.");
+    }
+    this.writePrivateFile(full, content);
     this.store.logActivity("workspace", "Workspace Engine", `热更新明文工作区文件 ~/${relPath}`, "SAVED");
     return { path: relPath, agentName: this.getAgentName() };
   }

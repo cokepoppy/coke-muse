@@ -1,6 +1,7 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { ActivityCategory, ActivityItem, PersistedState } from "./types.js";
+import type { ActivityCategory, ActivityItem, PersistedChatConversation, PersistedState } from "./types.js";
 
 function createInitialState(): PersistedState {
   return {
@@ -37,37 +38,99 @@ function createInitialState(): PersistedState {
     approvals: [],
     activities: [],
     publishedArtifacts: [],
+    chatConversations: [],
   };
 }
 
 /**
  * Atomic JSON-backed durable state store mirroring Meta Muse's host-side Postgres tables.
- * Uses zero native C++ bindings so it runs identically on any Node.js 18/20/22 container.
+ * Uses zero native C++ bindings so it runs identically on the supported Node.js 22+ runtime.
  */
 export class HatchStateStore {
   private readonly filePath: string;
   private state: PersistedState;
 
   constructor(storePath?: string) {
-    this.filePath = storePath ?? path.resolve(process.cwd(), "workspace", "hatch_state.json");
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const requestedPath = path.resolve(storePath ?? path.join(process.cwd(), "workspace", "hatch_state.json"));
+    const directory = path.dirname(requestedPath);
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const directoryStat = fs.lstatSync(directory);
+    if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) {
+      throw new Error("PERMISSION_DENIED: State directory must be a private real directory.");
+    }
+    fs.chmodSync(directory, 0o700);
+    this.filePath = path.join(fs.realpathSync(directory), path.basename(requestedPath));
     this.state = this.load();
   }
 
   private load(): PersistedState {
-    if (fs.existsSync(this.filePath)) {
-      const raw = fs.readFileSync(this.filePath, "utf-8");
-      return JSON.parse(raw) as PersistedState;
+    try {
+      const fileStat = fs.lstatSync(this.filePath);
+      if (!fileStat.isFile() || fileStat.isSymbolicLink()) {
+        throw new Error("PERMISSION_DENIED: State file must be a regular file.");
+      }
+      fs.chmodSync(this.filePath, 0o600);
+      const loaded = JSON.parse(fs.readFileSync(this.filePath, "utf-8")) as Partial<PersistedState>;
+      if (!loaded || typeof loaded !== "object" || Array.isArray(loaded)) {
+        throw new Error("Persisted state has an invalid shape.");
+      }
+      const initial = createInitialState();
+      const migrated = { ...initial, ...loaded } as PersistedState;
+      const conversations = Array.isArray(migrated.chatConversations) ? migrated.chatConversations : [];
+      migrated.chatConversations = conversations
+        .filter((conversation) => Boolean(
+          conversation
+          && typeof conversation === "object"
+          && /^[a-zA-Z0-9_-]{1,80}$/.test(conversation.conversationId)
+          && typeof conversation.title === "string"
+          && Array.isArray(conversation.messages)
+          && Number.isFinite(conversation.updatedAt)
+        ))
+        .map((conversation) => ({
+          conversationId: conversation.conversationId,
+          title: conversation.title.slice(0, 72),
+          updatedAt: conversation.updatedAt,
+          messages: conversation.messages
+            .filter((message) => Boolean(
+              message
+              && typeof message === "object"
+              && typeof message.messageId === "string"
+              && ["user", "assistant"].includes(message.role)
+              && typeof message.content === "string"
+              && message.content.length <= 12_000
+              && Number.isFinite(message.createdAt)
+            ))
+            .slice(-100)
+            .map((message) => ({
+              messageId: message.messageId,
+              role: message.role,
+              content: message.content,
+              createdAt: message.createdAt,
+            })),
+        }))
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 20);
+      return migrated;
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+        const initial = createInitialState();
+        this.persist(initial);
+        return initial;
+      }
+      throw error;
     }
-    const init = createInitialState();
-    this.persist(init);
-    return init;
   }
 
   private persist(next: PersistedState): void {
-    const tmp = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), "utf-8");
-    fs.renameSync(tmp, this.filePath);
+    const tmp = `${this.filePath}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { encoding: "utf-8", mode: 0o600, flag: "wx" });
+      fs.renameSync(tmp, this.filePath);
+      fs.chmodSync(this.filePath, 0o600);
+    } catch (error) {
+      try { fs.unlinkSync(tmp); } catch {}
+      throw error;
+    }
   }
 
   public read(): PersistedState {
@@ -75,9 +138,51 @@ export class HatchStateStore {
   }
 
   public mutate<T>(updater: (draft: PersistedState) => T): T {
-    const result = updater(this.state);
-    this.persist(this.state);
+    const draft = JSON.parse(JSON.stringify(this.state)) as PersistedState;
+    const result = updater(draft);
+    this.persist(draft);
+    this.state = draft;
     return result;
+  }
+
+  public listChatConversations(): PersistedChatConversation[] {
+    return this.state.chatConversations
+      .slice()
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((conversation) => ({
+        ...conversation,
+        messages: conversation.messages.map((message) => ({ ...message })),
+      }));
+  }
+
+  public saveChatTurn(conversationId: string, userText: string, assistantText: string): PersistedChatConversation {
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(conversationId)) {
+      throw new Error("INVALID_INPUT: Invalid conversation id.");
+    }
+    if (!userText.trim() || userText.length > 12_000 || assistantText.length > 12_000) {
+      throw new Error("INVALID_INPUT: Chat turn exceeds the stored message limit.");
+    }
+
+    return this.mutate((draft) => {
+      let conversation = draft.chatConversations.find((item) => item.conversationId === conversationId);
+      const now = Date.now();
+      if (!conversation) {
+        conversation = { conversationId, title: userText.trim().slice(0, 72), messages: [], updatedAt: now };
+        draft.chatConversations.push(conversation);
+      }
+      conversation.messages.push(
+        { messageId: crypto.randomUUID(), role: "user", content: userText, createdAt: now },
+        { messageId: crypto.randomUUID(), role: "assistant", content: assistantText, createdAt: now }
+      );
+      if (conversation.messages.length > 100) conversation.messages.splice(0, conversation.messages.length - 100);
+      conversation.updatedAt = now;
+      draft.chatConversations.sort((a, b) => b.updatedAt - a.updatedAt);
+      if (draft.chatConversations.length > 20) draft.chatConversations.length = 20;
+      return {
+        ...conversation,
+        messages: conversation.messages.map((message) => ({ ...message })),
+      };
+    });
   }
 
   public logActivity(
