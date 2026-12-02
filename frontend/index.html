@@ -266,6 +266,13 @@
     </div>
   </div>
 
+  <!-- LOCAL SPACE EDITOR -->
+  <div id="space-modal" role="dialog" aria-modal="true" aria-labelledby="space-form-title" onclick="if(event.target===this)closeSpaceEditor()" onkeydown="if(event.key==='Escape')closeSpaceEditor()" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div id="space-modal-card" class="sheet-anim w-full sm:max-w-xl max-h-[90vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-3xl border border-gray-200 shadow-2xl">
+      <!-- Populated dynamically -->
+    </div>
+  </div>
+
   <!-- MUSE VOICE & EXPRESSIVE AVATAR MODAL -->
   <div id="voice-modal" class="hidden fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-md flex items-center justify-center p-3 sm:p-6">
     <div id="voice-modal-card" class="sheet-anim w-full max-w-lg bg-white rounded-3xl shadow-2xl overflow-hidden border border-gray-200">
@@ -580,32 +587,30 @@ const appState = {
       id: 'school-hub',
       name: '家庭学校日程板',
       emoji: '🎒',
-      description: '自动从学校邮件提取通知、截止日并同步至日历',
+      description: '家庭学校待办清单（手动维护）',
       pinned: true,
       inMainTabs: false,
-      scheduleRule: '工作日 07:00-19:00',
-      lastSynced: '12 分钟前',
-      connectedApps: ['Gmail', 'Google Calendar'],
+      scheduleRule: '工作日查看',
+      updatedAt: Date.now(),
       items: [
-        { id: 'si1', text: '提交加州科学院秋游家长同意书（今日截止）', done: false, meta: '来自 Gmail · 班主任邮件' },
-        { id: 'si2', text: '准备周三科学课回收纸箱材料', done: true, meta: '已同步至 Calendar' },
-        { id: 'si3', text: '下周二 16:00 家长会（Zoom 链接已提取）', done: false, meta: '已设提前 30 分钟提醒' }
+        { id: 'si1', text: '提交加州科学院秋游家长同意书', done: false, meta: '本机示例记录 · 手动维护' },
+        { id: 'si2', text: '准备周三科学课回收纸箱材料', done: true, meta: '本机清单状态' },
+        { id: 'si3', text: '确认下周家长会时间', done: false, meta: '本机示例记录 · 手动维护' }
       ]
     },
     {
       id: 'gift-hub',
       name: '黑五礼物与比价中心',
       emoji: '🎁',
-      description: '汇总 Instagram 收藏、Marketplace 询价与实时降价追踪',
+      description: '礼物和价格记录（手动维护）',
       pinned: true,
       inMainTabs: false,
-      scheduleRule: '周末自动置顶',
-      lastSynced: '28 分钟前',
-      connectedApps: ['Instagram', 'Shopify UCP', 'Stripe Link'],
+      scheduleRule: '周末查看',
+      updatedAt: Date.now(),
       items: [
-        { id: 'gi1', text: 'Fellow Ode Gen 2 磨豆机 — 当前 $276（史低降 $69）', done: false, meta: 'Shopify UCP · 支持单次卡' },
-        { id: 'gi2', text: 'Brooks Ghost 16 跑鞋 EU 42.5 — 官网 75 折', done: false, meta: '匹配 Shopping Profile' },
-        { id: 'gi3', text: '给 Annie 挑的冬季羊绒围巾（已避开羊毛过敏材质）', done: true, meta: '已核对约束条件' }
+        { id: 'gi1', text: 'Fellow Ode Gen 2 磨豆机 — 目标价记录', done: false, meta: '本机示例记录 · 价格需自行核验' },
+        { id: 'gi2', text: 'Brooks Ghost 16 跑鞋 EU 42.5', done: false, meta: '本机示例记录 · 手动维护' },
+        { id: 'gi3', text: '冬季围巾选购备注', done: true, meta: '本机清单状态' }
       ]
     },
     {
@@ -615,9 +620,8 @@ const appState = {
       description: '跟踪像素级复刻里程碑、沙箱架构决策与待办清单',
       pinned: false,
       inMainTabs: false,
-      scheduleRule: '全天候常驻',
-      lastSynced: '刚刚',
-      connectedApps: ['Workspace Files', 'Sentinel Audit'],
+      scheduleRule: '常驻置顶',
+      updatedAt: Date.now(),
       items: [
         { id: 'ci1', text: 'P0：浅白/暖米双表面 + 多气泡流 + 胶囊语音球', done: true, meta: '已完成' },
         { id: 'ci2', text: 'P1：五大主标签 + Spaces 编排 + Muse Voice 三模式', done: true, meta: '已完成' },
@@ -1103,7 +1107,8 @@ function renderDesktopViewHeader() {
     const sp = appState.spaces.find(s => s.id === appState.activeView.slice(6));
     if (sp) {
       title = `${sp.emoji} ${sp.name}`;
-      subtitle = `动态 Space · 调度策略：${sp.scheduleRule} · 上次后台同步：${sp.lastSynced}`;
+      const updatedLabel = Number.isFinite(Number(sp.updatedAt)) ? new Date(Number(sp.updatedAt)).toLocaleString() : '未知';
+      subtitle = `本机手动清单 · 查看偏好：${sp.scheduleRule} · 更新时间：${updatedLabel}`;
     }
   } else if (appState.activeView === 'activity') {
     title = 'Activity 完整审计日志';
@@ -1548,30 +1553,37 @@ function renderLibraryView() {
 function renderSpaceView(spaceId) {
   const sp = appState.spaces.find(s => s.id === spaceId);
   if (!sp) return `<div class="p-8 text-center text-sm text-gray-500">未找到该 Space</div>`;
+  const items = Array.isArray(sp.items) ? sp.items : [];
+  const updatedLabel = Number.isFinite(Number(sp.updatedAt))
+    ? new Date(Number(sp.updatedAt)).toLocaleString()
+    : '尚无更新时间';
   return `
     <div class="max-w-3xl mx-auto p-5 space-y-5">
       <!-- Space Control Ribbon -->
       <div class="p-4 rounded-2xl bg-[#FBF9F5] border border-gray-200/90 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p class="text-xs text-gray-600">${escapeHtml(sp.description)}</p>
-          <div class="flex items-center gap-2 mt-2 flex-wrap">
-            ${sp.connectedApps.map(a => `<span class="px-2 py-0.5 rounded-full bg-white border border-gray-200 text-[11px] font-medium text-gray-700">${escapeHtml(a)}</span>`).join('')}
-          </div>
+        <div class="min-w-[220px] flex-1">
+          <p class="text-xs text-gray-700">${escapeHtml(sp.description || '本机手动维护的 Space')}</p>
+          <p class="text-[11px] text-gray-500 mt-2">查看偏好：${escapeHtml(sp.scheduleRule)} · 本机更新时间：${escapeHtml(updatedLabel)}</p>
+          <p class="text-[10px] text-gray-400 mt-1">此偏好只用于组织和展示，不会启动后台任务或同步外部应用。</p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
+          <button onclick="toggleSpacePinned('${sp.id}')" class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${sp.pinned ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'}">
+            ${sp.pinned ? '取消固定' : '固定到侧栏'}
+          </button>
           <button onclick="toggleSpaceMainTab('${sp.id}')" class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${sp.inMainTabs ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'}">
             ${sp.inMainTabs ? '已置入移动端主栏' : '替换进主标签栏'}
           </button>
           <button onclick="cycleSpaceSchedule('${sp.id}')" class="px-3 py-1.5 rounded-xl text-xs font-medium bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 transition">
-            🕒 ${escapeHtml(sp.scheduleRule)}
+            更改查看偏好
           </button>
-          <button onclick="syncSpaceNow('${sp.id}')" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-gray-900 hover:bg-blue-600 text-white transition">立即后台同步</button>
+          <button onclick="openSpaceEditor('${sp.id}')" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 transition">编辑 Space</button>
+          <button onclick="deleteSpace('${sp.id}')" class="px-3 py-1.5 rounded-xl text-xs font-semibold border border-red-200 text-red-700 bg-white hover:bg-red-50 transition">删除</button>
         </div>
       </div>
 
       <!-- Space Interactive Checklist -->
       <div class="space-y-2.5">
-        ${sp.items.map(it => `
+        ${items.length ? items.map(it => `
           <div class="p-3.5 rounded-2xl bg-white border border-gray-200/90 flex items-center justify-between gap-3">
             <div class="flex items-center gap-3 min-w-0">
               <button onclick="toggleSpaceItem('${sp.id}', '${it.id}')" class="w-5 h-5 rounded-md border flex items-center justify-center flex-shrink-0 transition ${it.done ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-gray-300 hover:border-blue-500'}">
@@ -1579,16 +1591,17 @@ function renderSpaceView(spaceId) {
               </button>
               <div class="min-w-0">
                 <div class="text-[13.5px] font-medium ${it.done ? 'line-through text-gray-400' : 'text-gray-900'}">${escapeHtml(it.text)}</div>
-                <div class="text-[11px] text-gray-400">${escapeHtml(it.meta)}</div>
+                <div class="text-[11px] text-gray-400">${escapeHtml(it.meta || '手动记录')}</div>
               </div>
             </div>
+            <button onclick="deleteSpaceItem('${sp.id}', '${it.id}')" class="text-gray-400 hover:text-red-600 p-1" title="删除清单项"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
-        `).join('')}
+        `).join('') : '<div class="p-6 rounded-2xl bg-white border border-dashed border-gray-300 text-center text-sm text-gray-500">还没有清单项，可以在下方手动添加。</div>'}
       </div>
 
       <!-- Add Item to Space -->
       <div class="flex gap-2">
-        <input id="space-item-input" type="text" placeholder="向此 Space 手动补充一条记录..." onkeydown="if(event.key==='Enter'){addSpaceItem('${sp.id}');}" class="flex-1 px-4 py-2 rounded-xl bg-white border border-gray-200 text-sm focus:outline-none focus:border-blue-400">
+        <input id="space-item-input" type="text" maxlength="1000" placeholder="向此 Space 手动补充一条记录..." onkeydown="if(event.key==='Enter'){addSpaceItem('${sp.id}');}" class="flex-1 px-4 py-2 rounded-xl bg-white border border-gray-200 text-sm focus:outline-none focus:border-blue-400">
         <button onclick="addSpaceItem('${sp.id}')" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition">添加</button>
       </div>
     </div>
@@ -1802,29 +1815,9 @@ function dispatchUserMessage(text) {
         '当前处于离线预览，尚未启动真实网页任务。连接 DSH Runtime 后，我可以按你的请求查看公开 HTTPS 页面；登录、点击、输入和提交需要你在 Browser User 中接管。'
       ]);
     } else if (lower.includes('space') || lower.includes('健身')) {
-      const newSpaceId = 'fitness-' + Date.now();
-      appState.spaces.unshift({
-        id: newSpaceId,
-        name: '健身打卡看板',
-        emoji: '🏋️',
-        description: '自然语言生成的个人训练 Space，自动同步日历运动时段与体重记录',
-        pinned: true,
-        inMainTabs: false,
-        scheduleRule: '工作日 18:00-21:00',
-        lastSynced: '刚刚',
-        connectedApps: ['Google Calendar', 'Health Connect'],
-        items: [
-          { id: 'fi1', text: '周一：上肢推拉 45 分钟 + 核心训练', done: true, meta: '已自动打卡' },
-          { id: 'fi2', text: '周三：下肢深蹲与硬拉（目标 4 组）', done: false, meta: '已写入 Calendar 19:00' },
-          { id: 'fi3', text: '本周体重记录与蛋白质摄入复盘', done: false, meta: '周日晚自动汇总' }
-        ]
-      });
-      addActivity('workspace', 'Spaces Engine', '通过自然语言新建动态迷你应用「健身打卡看板」并固定至侧边栏', 'SPACE');
       pushMuseBubbles(chat, [
-        '搞定！我已经为你建好了「🏋️ 健身打卡看板」Space，并固定在左侧边栏。',
-        '你可以随时把它替换进移动端底部主标签，或者点左侧直接打开勾选训练记录。'
+        'Space 可以通过侧栏的“新建”按钮创建。当前这个预览不会根据聊天内容自动创建清单，也不会同步外部应用。'
       ]);
-      showToast('已创建新 Space「健身打卡看板」并固定至侧边栏');
     } else if (lower.includes('忘掉') || lower.includes('遗忘') || lower.includes('forget')) {
       appState.workspaceFiles['MEMORY.md'] = appState.workspaceFiles['MEMORY.md'].replace(/.*预算.*\n?/g, '');
       addActivity('workspace', 'Forget Engine (增强版)', '已同步擦除 MEMORY.md 相关条目，并在上下文压缩黑名单中锁定“$280 预算”主题', 'ERASED');
@@ -2527,61 +2520,171 @@ function saveWorkspaceFile() {
 }
 
 function openCreateSpacePrompt() {
-  selectChat('main');
-  const inp = document.getElementById('chat-input');
-  if (inp) {
-    inp.value = '帮我建一个「健身打卡」Space，记录每周力量训练和体重。';
-    inp.focus();
+  openSpaceEditor();
+}
+
+function openSpaceEditor(spaceId = null) {
+  const space = spaceId ? appState.spaces.find(s => s.id === spaceId) : null;
+  if (spaceId && !space) return;
+  spaceEditorId = space?.id || null;
+  const modal = document.getElementById('space-modal');
+  const card = document.getElementById('space-modal-card');
+  if (!modal || !card) return;
+  const rules = ['手动维护', '工作日查看', '周末查看', '常驻置顶'];
+  const currentRule = rules.includes(space?.scheduleRule) ? space.scheduleRule : '手动维护';
+  const persistenceCopy = liveBackendMode
+    ? '此账号的数据保存在 Mac 本机数据文件中。'
+    : '离线预览只保留本页面状态；连接本机服务后才会写入账号数据。';
+  card.innerHTML = `
+    <div class="px-5 py-4 border-b border-gray-200 flex items-center justify-between gap-3">
+      <div><h2 id="space-form-title" class="text-base font-bold text-gray-900">${space ? '编辑 Space' : '新建 Space'}</h2><p class="text-xs text-gray-500 mt-1">${persistenceCopy}</p></div>
+      <button onclick="closeSpaceEditor()" class="w-8 h-8 rounded-full text-gray-500 hover:bg-gray-100" aria-label="关闭">✕</button>
+    </div>
+    <div class="p-5 space-y-4">
+      <label class="block"><span class="block text-xs font-semibold text-gray-700 mb-1.5">名称</span><input id="space-form-name" maxlength="80" value="${escapeHtml(space?.name || '')}" placeholder="例如：家庭待办" class="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-sm focus:outline-none focus:border-blue-500"></label>
+      <div class="grid grid-cols-[84px_1fr] gap-3">
+        <label class="block"><span class="block text-xs font-semibold text-gray-700 mb-1.5">图标</span><input id="space-form-emoji" maxlength="8" value="${escapeHtml(space?.emoji || '📌')}" class="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-sm text-center focus:outline-none focus:border-blue-500"></label>
+        <label class="block"><span class="block text-xs font-semibold text-gray-700 mb-1.5">说明</span><input id="space-form-description" maxlength="500" value="${escapeHtml(space?.description || '')}" placeholder="描述这个 Space 用来记录什么" class="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-sm focus:outline-none focus:border-blue-500"></label>
+      </div>
+      <label class="block"><span class="block text-xs font-semibold text-gray-700 mb-1.5">查看偏好</span><select id="space-form-rule" class="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-sm bg-white focus:outline-none focus:border-blue-500">${rules.map(rule => `<option value="${rule}" ${rule === currentRule ? 'selected' : ''}>${rule}</option>`).join('')}</select></label>
+      <p class="text-[11px] text-gray-500 bg-gray-50 rounded-xl p-3">查看偏好只用于整理 Space；当前版本没有后台调度器或外部应用同步。</p>
+      <p id="space-form-error" class="hidden text-xs text-red-700" role="alert"></p>
+      <div class="flex justify-end gap-2 pt-1"><button onclick="closeSpaceEditor()" class="px-4 py-2 rounded-xl border border-gray-300 text-sm text-gray-700">取消</button><button onclick="saveSpaceEditor()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold">${space ? '保存' : '创建 Space'}</button></div>
+    </div>
+  `;
+  modal.classList.remove('hidden');
+  document.getElementById('space-form-name')?.focus();
+}
+
+function closeSpaceEditor() {
+  document.getElementById('space-modal')?.classList.add('hidden');
+  spaceEditorId = null;
+}
+
+async function saveSpaceEditor() {
+  const name = document.getElementById('space-form-name')?.value?.trim() || '';
+  const emoji = document.getElementById('space-form-emoji')?.value?.trim() || '';
+  const description = document.getElementById('space-form-description')?.value?.trim() || '';
+  const scheduleRule = document.getElementById('space-form-rule')?.value || '手动维护';
+  const errorEl = document.getElementById('space-form-error');
+  if (!spaceEditorId && appState.spaces.length >= 100) {
+    if (errorEl) { errorEl.textContent = '每个账号最多保存 100 个 Space。'; errorEl.classList.remove('hidden'); }
+    return;
+  }
+  if (!name || Array.from(name).length > 80) {
+    if (errorEl) { errorEl.textContent = '名称不能为空且最多 80 个字符。'; errorEl.classList.remove('hidden'); }
+    return;
+  }
+  if (Array.from(emoji).length > 8 || Array.from(description).length > 500) {
+    if (errorEl) { errorEl.textContent = '图标或说明超出长度限制。'; errorEl.classList.remove('hidden'); }
+    return;
+  }
+  const payload = { name, emoji: emoji || '📌', description, scheduleRule };
+  const editingId = spaceEditorId;
+  try {
+    let record;
+    if (liveBackendMode) {
+      record = await apiJson(editingId ? `/api/spaces/${encodeURIComponent(editingId)}` : '/api/spaces', {
+        method: editingId ? 'PATCH' : 'POST', body: JSON.stringify(payload)
+      });
+    } else if (editingId) {
+      record = { ...appState.spaces.find(s => s.id === editingId), ...payload, updatedAt: Date.now() };
+    } else {
+      record = { spaceId: `space-${Date.now()}`, ...payload, pinned: true, inMainTabs: false, items: [], updatedAt: Date.now() };
+    }
+    const savedSpace = applySpaceRecord(record);
+    if (!editingId) appState.activeView = `space:${savedSpace.id}`;
+    closeSpaceEditor();
+    renderApp();
+    if (liveBackendMode) await refreshBackendActivities();
+    showToast(editingId ? 'Space 已保存' : 'Space 已创建');
+  } catch (err) {
+    if (errorEl) { errorEl.textContent = err.message || 'Space 保存失败。'; errorEl.classList.remove('hidden'); }
   }
 }
 
+async function patchSpace(spaceId, patch, successMessage) {
+  const sp = appState.spaces.find(s => s.id === spaceId);
+  if (!sp) return;
+  try {
+    if (liveBackendMode) applySpaceRecord(await apiJson(`/api/spaces/${encodeURIComponent(spaceId)}`, { method: 'PATCH', body: JSON.stringify(patch) }));
+    else Object.assign(sp, patch, { updatedAt: Date.now() });
+    if (patch.inMainTabs) appState.spaces.forEach(other => { if (other.id !== spaceId) other.inMainTabs = false; });
+    if (liveBackendMode) await refreshBackendActivities();
+    renderApp();
+    showToast(successMessage);
+  } catch (err) { showToast(err.message || 'Space 更新失败。', 'danger'); }
+}
+
+function toggleSpacePinned(spaceId) {
+  const sp = appState.spaces.find(s => s.id === spaceId);
+  if (sp) void patchSpace(spaceId, { pinned: !sp.pinned }, sp.pinned ? '已从侧栏取消固定' : '已固定到侧栏');
+}
+
 function toggleSpaceMainTab(spaceId) {
-  appState.spaces.forEach(s => {
-    s.inMainTabs = (s.id === spaceId) ? !s.inMainTabs : false;
-  });
-  renderApp();
-  showToast('已更新移动端底部主标签编排');
+  const sp = appState.spaces.find(s => s.id === spaceId);
+  if (sp) void patchSpace(spaceId, { inMainTabs: !sp.inMainTabs }, '移动端主标签已更新');
 }
 
 function cycleSpaceSchedule(spaceId) {
   const sp = appState.spaces.find(s => s.id === spaceId);
   if (!sp) return;
-  const rules = ['工作日 07:00-19:00', '周末自动置顶', '全天候常驻'];
-  sp.scheduleRule = rules[(rules.indexOf(sp.scheduleRule) + 1) % rules.length];
-  renderApp();
-  showToast(`Space 调度策略已切换为：${sp.scheduleRule}`);
+  const rules = ['手动维护', '工作日查看', '周末查看', '常驻置顶'];
+  const index = rules.indexOf(sp.scheduleRule);
+  const nextRule = rules[(index + 1) % rules.length];
+  void patchSpace(spaceId, { scheduleRule: nextRule }, `查看偏好已改为：${nextRule}`);
 }
 
-function syncSpaceNow(spaceId) {
+async function deleteSpace(spaceId) {
   const sp = appState.spaces.find(s => s.id === spaceId);
-  if (!sp) return;
-  sp.lastSynced = '刚刚（已拉取最新连接器数据）';
-  addActivity('loop', 'Spaces Sync', `后台静默刷新 Space「${sp.name}」数据`, 'SYNC');
-  renderApp();
-  showToast(`已完成「${sp.name}」后台同步`);
+  if (!sp || !window.confirm(`删除 Space「${sp.name}」及其中的清单？此操作无法撤销。`)) return;
+  try {
+    if (liveBackendMode) await apiJson(`/api/spaces/${encodeURIComponent(spaceId)}`, { method: 'DELETE' });
+    appState.spaces = appState.spaces.filter(candidate => candidate.id !== spaceId);
+    if (appState.activeView === `space:${spaceId}`) appState.activeView = 'chat';
+    renderApp();
+    if (liveBackendMode) await refreshBackendActivities();
+    showToast('Space 已删除');
+  } catch (err) { showToast(err.message || 'Space 删除失败。', 'danger'); }
 }
 
-function toggleSpaceItem(spaceId, itemId) {
+async function toggleSpaceItem(spaceId, itemId) {
   const sp = appState.spaces.find(s => s.id === spaceId);
-  if (!sp) return;
-  const it = sp.items.find(x => x.id === itemId);
-  if (!it) return;
-  it.done = !it.done;
-  renderApp();
+  const item = sp?.items?.find(candidate => candidate.id === itemId);
+  if (!item) return;
+  try {
+    if (liveBackendMode) applySpaceRecord(await apiJson(`/api/spaces/${encodeURIComponent(spaceId)}/toggle-item`, { method: 'POST', body: JSON.stringify({ itemId }) }));
+    else { item.done = !item.done; sp.updatedAt = Date.now(); }
+    if (liveBackendMode) await refreshBackendActivities();
+    renderApp();
+  } catch (err) { showToast(err.message || '清单状态更新失败。', 'danger'); }
 }
 
-function addSpaceItem(spaceId) {
+async function deleteSpaceItem(spaceId, itemId) {
+  try {
+    if (liveBackendMode) applySpaceRecord(await apiJson(`/api/spaces/${encodeURIComponent(spaceId)}/items/${encodeURIComponent(itemId)}`, { method: 'DELETE' }));
+    else {
+      const space = appState.spaces.find(s => s.id === spaceId);
+      if (space) { space.items = space.items.filter(item => item.id !== itemId); space.updatedAt = Date.now(); }
+    }
+    if (liveBackendMode) await refreshBackendActivities();
+    renderApp();
+  } catch (err) { showToast(err.message || '清单项删除失败。', 'danger'); }
+}
+
+async function addSpaceItem(spaceId) {
   const sp = appState.spaces.find(s => s.id === spaceId);
   const inp = document.getElementById('space-item-input');
   if (!sp || !inp || !inp.value.trim()) return;
-  sp.items.unshift({
-    id: 'si-' + Date.now(),
-    text: inp.value.trim(),
-    done: false,
-    meta: '手动添加 · 已同步至工作区'
-  });
-  inp.value = '';
-  renderApp();
+  if ((sp.items || []).length >= 100) { showToast('每个 Space 最多保存 100 条清单。', 'danger'); return; }
+  const text = inp.value.trim();
+  if (Array.from(text).length > 1000) { showToast('清单项最多 1000 个字符。', 'danger'); return; }
+  try {
+    if (liveBackendMode) applySpaceRecord(await apiJson(`/api/spaces/${encodeURIComponent(spaceId)}/items`, { method: 'POST', body: JSON.stringify({ text }) }));
+    else { sp.items.unshift({ id: `item-${Date.now()}`, text, done: false, meta: '手动添加' }); sp.updatedAt = Date.now(); }
+    if (liveBackendMode) await refreshBackendActivities();
+    renderApp();
+  } catch (err) { showToast(err.message || '清单项添加失败。', 'danger'); }
 }
 
 function setActivityFilter(f) {
@@ -2635,6 +2738,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
 let liveBackendMode = false;
 let currentUser = null;
+let spaceEditorId = null;
 
 async function apiJson(url, opts = {}) {
   const res = await fetch(url, {
@@ -2669,6 +2773,37 @@ function showLoginScreen(errMsg) {
 function hideLoginScreen() {
   const scr = document.getElementById('login-screen');
   if (scr) scr.classList.add('hidden');
+}
+
+function mapSpaceRecord(record) {
+  if (!record || typeof record !== 'object') return null;
+  const id = typeof record.spaceId === 'string' ? record.spaceId : record.id;
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(id)) return null;
+  return {
+    id,
+    name: String(record.name || '未命名 Space').slice(0, 80),
+    emoji: String(record.emoji || '📌').slice(0, 8),
+    description: String(record.description || '').slice(0, 500),
+    pinned: Boolean(record.pinned),
+    inMainTabs: Boolean(record.inMainTabs),
+    scheduleRule: String(record.scheduleRule || '手动维护'),
+    updatedAt: Number(record.updatedAt) || Date.now(),
+    items: Array.isArray(record.items) ? record.items.filter(item => item && typeof item.id === 'string' && typeof item.text === 'string').map(item => ({
+      id: item.id,
+      text: item.text.slice(0, 1000),
+      done: Boolean(item.done),
+      meta: typeof item.meta === 'string' ? item.meta.slice(0, 120) : '手动记录',
+    })) : [],
+  };
+}
+
+function applySpaceRecord(record) {
+  const space = mapSpaceRecord(record);
+  if (!space) throw new Error('服务端返回了无效的 Space 记录。');
+  const index = appState.spaces.findIndex(candidate => candidate.id === space.id);
+  if (index >= 0) appState.spaces[index] = space;
+  else appState.spaces.unshift(space);
+  return space;
 }
 
 function hydrateFromBackend(payload) {
@@ -2711,11 +2846,7 @@ function hydrateFromBackend(payload) {
     }
   }
   if (Array.isArray(payload.spaces)) {
-    appState.spaces = payload.spaces.map(sp => ({
-      id: sp.spaceId, name: sp.name, emoji: sp.emoji, description: sp.description,
-      pinned: sp.pinned, inMainTabs: sp.inMainTabs, scheduleRule: sp.scheduleRule,
-      lastSynced: '已与后端同步', connectedApps: ['Gmail', 'Calendar'], items: sp.items || []
-    }));
+    appState.spaces = payload.spaces.map(mapSpaceRecord).filter(Boolean);
   }
   if (Array.isArray(payload.pendingApprovals)) {
     appState.sentinelQueue = payload.pendingApprovals.map(a => ({
@@ -2850,32 +2981,11 @@ resolveApproval = async function(decision) {
 const _origDispatchUserMessage = dispatchUserMessage;
 dispatchUserMessage = function(text) {
   const lower = text.toLowerCase();
-  if (liveBackendMode && (lower.includes('space') || lower.includes('健身'))) {
-    apiJson('/api/spaces', { method: 'POST', body: JSON.stringify({ name: '健身打卡看板', emoji: '🏋️', description: '自然语言生成的个人训练 Space' }) })
-      .then(sp => { if (appState.spaces[0] && appState.spaces[0].name === '健身打卡看板') appState.spaces[0].id = sp.spaceId; return refreshBackendActivities(); })
-      .then(() => renderApp()).catch(() => {});
-  }
   if (liveBackendMode && (lower.includes('忘掉') || lower.includes('遗忘') || lower.includes('forget'))) {
     apiJson('/api/workspace/forget', { method: 'POST', body: JSON.stringify({ topic: '$280' }) })
       .then(() => refreshBackendActivities()).then(() => renderApp()).catch(() => {});
   }
   return _origDispatchUserMessage(text);
-};
-
-const _origToggleSpaceItem = toggleSpaceItem;
-toggleSpaceItem = async function(spaceId, itemId) {
-  if (liveBackendMode) {
-    try { await apiJson('/api/spaces/' + encodeURIComponent(spaceId) + '/toggle-item', { method: 'POST', body: JSON.stringify({ itemId }) }); } catch (e) {}
-  }
-  return _origToggleSpaceItem(spaceId, itemId);
-};
-
-const _origSyncSpaceNow = syncSpaceNow;
-syncSpaceNow = async function(spaceId) {
-  if (liveBackendMode) {
-    try { await apiJson('/api/spaces/' + encodeURIComponent(spaceId) + '/sync', { method: 'POST' }); await refreshBackendActivities(); } catch (e) {}
-  }
-  return _origSyncSpaceNow(spaceId);
 };
 
 window.addEventListener('DOMContentLoaded', async () => {

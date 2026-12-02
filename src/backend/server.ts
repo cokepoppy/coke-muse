@@ -6,6 +6,24 @@ import { AuthAndTenantManager, DEMO_ACCOUNTS } from "./auth.js";
 import type { BrowserAction, GrantScope, SpaceRecord } from "./types.js";
 
 const DEFAULT_PORT = Number(process.env.PORT ?? 8080);
+const SPACE_SCHEDULE_RULES = new Set(["手动维护", "工作日查看", "周末查看", "常驻置顶"]);
+const SAFE_SPACE_ID = /^[a-zA-Z0-9_-]{1,100}$/;
+
+function boundedText(value: unknown, label: string, maxLength: number, allowEmpty = false): string {
+  if (typeof value !== "string") throw new Error(`INVALID_INPUT: ${label}格式不正确。`);
+  const normalized = value.trim();
+  if ((!allowEmpty && !normalized) || Array.from(normalized).length > maxLength) {
+    throw new Error(`INVALID_INPUT: ${label}不能为空且不能超过${maxLength}个字符。`);
+  }
+  return normalized;
+}
+
+function safeSpaceSegment(raw: string): string {
+  let value: string;
+  try { value = decodeURIComponent(raw); } catch { throw new Error("INVALID_INPUT: Space 地址格式不正确。"); }
+  if (!SAFE_SPACE_ID.test(value)) throw new Error("INVALID_INPUT: Space 地址格式不正确。");
+  return value;
+}
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown, extraHeaders?: Record<string, string>): void {
   const payload = JSON.stringify(body);
@@ -335,55 +353,139 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       }
 
       if (method === "POST" && pathname === "/api/spaces") {
-        const body = await readJsonBody<{ name: string; emoji?: string; description?: string; scheduleRule?: string }>(req);
+        const body = await readJsonBody<Record<string, unknown>>(req, 8 * 1024);
+        const name = boundedText(body.name, "Space 名称", 80);
+        const emoji = boundedText(body.emoji ?? "📌", "图标", 8);
+        const description = boundedText(body.description ?? "", "说明", 500, true);
+        const scheduleRule = boundedText(body.scheduleRule ?? "手动维护", "查看偏好", 40);
+        if (!SPACE_SCHEDULE_RULES.has(scheduleRule)) throw new Error("INVALID_INPUT: 查看偏好不在允许范围内。");
         const created = ctx.store.mutate((draft) => {
+          if (draft.spaces.length >= 100) throw new Error("CONFLICT: 每个账号最多保存 100 个 Space。");
           const sp: SpaceRecord = {
-            spaceId: `space-${crypto.randomBytes(4).toString("hex")}`,
-            name: body.name || "自定义 Space",
-            emoji: body.emoji || "🏋️",
-            description: body.description || "自然语言生成的个人动态 Space",
+            spaceId: `space-${crypto.randomUUID()}`,
+            name,
+            emoji,
+            description,
             pinned: true,
             inMainTabs: false,
-            scheduleRule: body.scheduleRule || "工作日 18:00-21:00",
-            items: [
-              { id: "fi1", text: "周一：上肢推拉 45 分钟 + 核心训练", done: true, meta: "已自动打卡" },
-              { id: "fi2", text: "周三：下肢深蹲与硬拉（目标 4 组）", done: false, meta: "已写入 Calendar 19:00" },
-            ],
+            scheduleRule,
+            items: [],
             updatedAt: Date.now(),
           };
           draft.spaces.unshift(sp);
           return sp;
         });
-        ctx.store.logActivity("workspace", "Spaces Engine", `创建动态迷你应用「${created.name}」`, "SPACE");
+        ctx.store.logActivity("workspace", "Spaces Engine", `创建本地 Space「${created.name}」`, "SPACE");
         sendJson(res, 200, created);
         return;
       }
 
-      if (method === "POST" && pathname.startsWith("/api/spaces/") && pathname.endsWith("/toggle-item")) {
-        const spaceId = pathname.slice("/api/spaces/".length, -"/toggle-item".length);
-        const body = await readJsonBody<{ itemId: string }>(req);
+      const spacePath = pathname.match(/^\/api\/spaces\/([^/]+)$/);
+      if (method === "PATCH" && spacePath) {
+        const spaceId = safeSpaceSegment(spacePath[1]);
+        const body = await readJsonBody<Record<string, unknown>>(req, 8 * 1024);
         const updated = ctx.store.mutate((draft) => {
-          const sp = draft.spaces.find((s) => s.spaceId === spaceId);
-          if (!sp) throw new Error("NOT_FOUND: Space not found");
-          const item = sp.items.find((i) => i.id === body.itemId);
-          if (item) item.done = !item.done;
-          sp.updatedAt = Date.now();
-          return sp;
+          const space = draft.spaces.find((candidate) => candidate.spaceId === spaceId);
+          if (!space) throw new Error("NOT_FOUND: Space not found");
+          let changed = false;
+          if (Object.hasOwn(body, "name")) { space.name = boundedText(body.name, "Space 名称", 80); changed = true; }
+          if (Object.hasOwn(body, "emoji")) { space.emoji = boundedText(body.emoji, "图标", 8); changed = true; }
+          if (Object.hasOwn(body, "description")) { space.description = boundedText(body.description, "说明", 500, true); changed = true; }
+          if (Object.hasOwn(body, "scheduleRule")) {
+            const rule = boundedText(body.scheduleRule, "查看偏好", 40);
+            if (!SPACE_SCHEDULE_RULES.has(rule)) throw new Error("INVALID_INPUT: 查看偏好不在允许范围内。");
+            space.scheduleRule = rule;
+            changed = true;
+          }
+          if (Object.hasOwn(body, "pinned")) {
+            if (typeof body.pinned !== "boolean") throw new Error("INVALID_INPUT: 固定状态格式不正确。");
+            space.pinned = body.pinned;
+            changed = true;
+          }
+          if (Object.hasOwn(body, "inMainTabs")) {
+            if (typeof body.inMainTabs !== "boolean") throw new Error("INVALID_INPUT: 主标签状态格式不正确。");
+            if (body.inMainTabs) {
+              for (const candidate of draft.spaces) candidate.inMainTabs = candidate.spaceId === spaceId;
+            } else {
+              space.inMainTabs = false;
+            }
+            changed = true;
+          }
+          if (!changed) throw new Error("INVALID_INPUT: 没有可更新的 Space 字段。");
+          space.updatedAt = Date.now();
+          return space;
         });
+        ctx.store.logActivity("workspace", "Spaces Engine", `更新本地 Space「${updated.name}」`, "SPACE");
         sendJson(res, 200, updated);
         return;
       }
 
-      if (method === "POST" && pathname.startsWith("/api/spaces/") && pathname.endsWith("/sync")) {
-        const spaceId = pathname.slice("/api/spaces/".length, -"/sync".length);
+      const spaceItemsPath = pathname.match(/^\/api\/spaces\/([^/]+)\/items$/);
+      if (method === "POST" && spaceItemsPath) {
+        const spaceId = safeSpaceSegment(spaceItemsPath[1]);
+        const body = await readJsonBody<Record<string, unknown>>(req, 8 * 1024);
+        const text = boundedText(body.text, "清单内容", 1000);
+        const updated = ctx.store.mutate((draft) => {
+          const space = draft.spaces.find((candidate) => candidate.spaceId === spaceId);
+          if (!space) throw new Error("NOT_FOUND: Space not found");
+          if (space.items.length >= 100) throw new Error("CONFLICT: 每个 Space 最多保存 100 条清单。");
+          space.items.unshift({ id: `item-${crypto.randomUUID()}`, text, done: false, meta: "手动添加" });
+          space.updatedAt = Date.now();
+          return space;
+        });
+        ctx.store.logActivity("workspace", "Spaces Engine", `向 Space「${updated.name}」添加一条手动记录`, "ITEM");
+        sendJson(res, 200, updated);
+        return;
+      }
+
+      if (method === "POST" && pathname.startsWith("/api/spaces/") && pathname.endsWith("/toggle-item")) {
+        const rawSpaceId = pathname.slice("/api/spaces/".length, -"/toggle-item".length);
+        const spaceId = safeSpaceSegment(rawSpaceId);
+        const body = await readJsonBody<Record<string, unknown>>(req, 8 * 1024);
+        const itemId = typeof body.itemId === "string" ? body.itemId : "";
+        if (!SAFE_SPACE_ID.test(itemId)) throw new Error("INVALID_INPUT: 清单地址格式不正确。");
         const updated = ctx.store.mutate((draft) => {
           const sp = draft.spaces.find((s) => s.spaceId === spaceId);
           if (!sp) throw new Error("NOT_FOUND: Space not found");
+          const item = sp.items.find((candidate) => candidate.id === itemId);
+          if (!item) throw new Error("NOT_FOUND: Space item not found");
+          item.done = !item.done;
           sp.updatedAt = Date.now();
           return sp;
         });
-        ctx.store.logActivity("loop", "Spaces Sync", `后台静默同步 Space「${updated.name}」`, "SYNC");
+        ctx.store.logActivity("workspace", "Spaces Engine", `更新 Space「${updated.name}」的一条清单状态`, "ITEM");
         sendJson(res, 200, updated);
+        return;
+      }
+
+      const spaceItemDeletePath = pathname.match(/^\/api\/spaces\/([^/]+)\/items\/([^/]+)$/);
+      if (method === "DELETE" && spaceItemDeletePath) {
+        const spaceId = safeSpaceSegment(spaceItemDeletePath[1]);
+        const itemId = safeSpaceSegment(spaceItemDeletePath[2]);
+        const updated = ctx.store.mutate((draft) => {
+          const space = draft.spaces.find((candidate) => candidate.spaceId === spaceId);
+          if (!space) throw new Error("NOT_FOUND: Space not found");
+          const index = space.items.findIndex((candidate) => candidate.id === itemId);
+          if (index < 0) throw new Error("NOT_FOUND: Space item not found");
+          space.items.splice(index, 1);
+          space.updatedAt = Date.now();
+          return space;
+        });
+        ctx.store.logActivity("workspace", "Spaces Engine", `从 Space「${updated.name}」移除一条清单记录`, "ITEM");
+        sendJson(res, 200, updated);
+        return;
+      }
+
+      if (method === "DELETE" && spacePath) {
+        const spaceId = safeSpaceSegment(spacePath[1]);
+        const removed = ctx.store.mutate((draft) => {
+          const index = draft.spaces.findIndex((candidate) => candidate.spaceId === spaceId);
+          if (index < 0) throw new Error("NOT_FOUND: Space not found");
+          const [space] = draft.spaces.splice(index, 1);
+          return space;
+        });
+        ctx.store.logActivity("workspace", "Spaces Engine", `删除本地 Space「${removed.name}」`, "SPACE");
+        sendJson(res, 200, { ok: true, spaceId });
         return;
       }
 

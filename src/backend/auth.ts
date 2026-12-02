@@ -149,11 +149,11 @@ export class AuthAndTenantManager {
             emoji: acc.userId === "alex" ? "🎒" : "🚀",
             description:
               acc.userId === "alex"
-                ? "自动从学校邮件提取通知、截止日并同步至日历"
-                : "汇总跨团队里程碑、评审记录与上线检查清单",
+                ? "家庭学校待办清单（手动维护）"
+                : "跨团队里程碑与发布检查清单（手动维护）",
             pinned: true,
             inMainTabs: false,
-            scheduleRule: "工作日 07:00-19:00",
+            scheduleRule: "工作日查看",
             items: [
               {
                 id: "si1",
@@ -162,7 +162,7 @@ export class AuthAndTenantManager {
                     ? "提交加州科学院秋游家长同意书（今日截止）"
                     : "完成 Muse Power 账单自动化回归测试",
                 done: false,
-                meta: "来自 Gmail 自动同步",
+                meta: "本机示例记录 · 手动维护",
               },
               {
                 id: "si2",
@@ -171,7 +171,7 @@ export class AuthAndTenantManager {
                     ? "准备周三科学课回收纸箱材料"
                     : "更新 Q4 研发看板同步给团队",
                 done: true,
-                meta: "已同步至 Calendar",
+                meta: "本机清单状态",
               },
             ],
             updatedAt: Date.now(),
@@ -180,16 +180,16 @@ export class AuthAndTenantManager {
             spaceId: "gift-hub",
             name: "黑五礼物与比价中心",
             emoji: "🎁",
-            description: "汇总 Instagram 收藏、Marketplace 询价与实时降价追踪",
+            description: "礼物和价格记录（手动维护）",
             pinned: true,
             inMainTabs: false,
-            scheduleRule: "周末自动置顶",
+            scheduleRule: "周末查看",
             items: [
               {
                 id: "gi1",
-                text: "Fellow Ode Gen 2 磨豆机 — 当前 $276（史低降 $69）",
+                text: "Fellow Ode Gen 2 磨豆机 — 目标价记录",
                 done: false,
-                meta: "Shopify UCP · 支持单次卡",
+                meta: "本机示例记录 · 价格需自行核验",
               },
             ],
             updatedAt: Date.now(),
