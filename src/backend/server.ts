@@ -3,7 +3,9 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { AuthAndTenantManager, DEMO_ACCOUNTS } from "./auth.js";
-import type { BrowserAction, GrantScope, LibraryArtifactRecord, SpaceRecord } from "./types.js";
+import { fingerprintArtifact } from "./sentinelGateway.js";
+import { HatchStateStore } from "./store.js";
+import type { BrowserAction, GrantScope, LibraryArtifactRecord, PublishedArtifact, SpaceRecord } from "./types.js";
 
 const DEFAULT_PORT = Number(process.env.PORT ?? 8080);
 const SPACE_SCHEDULE_RULES = new Set(["手动维护", "工作日查看", "周末查看", "常驻置顶"]);
@@ -46,6 +48,53 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown, extra
     ...(extraHeaders ?? {}),
   });
   res.end(payload);
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;",
+  })[character] as string);
+}
+
+function sendHtml(res: http.ServerResponse, status: number, body: string): void {
+  res.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store, no-cache, private",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "X-Robots-Tag": "noindex, nofollow, noarchive",
+  });
+  res.end(body);
+}
+
+function libraryArtifactsForOwner(store: HatchStateStore): Array<LibraryArtifactRecord & {
+  publishedShares: Array<{ shareUuid: string; url: string; createdAt: number }>;
+}> {
+  const state = store.read();
+  const shares = Array.isArray(state.publishedArtifacts) ? state.publishedArtifacts : [];
+  return state.libraryArtifacts.map((artifact) => ({
+    ...artifact,
+    publishedShares: shares
+      .filter((share) => share.artifactId === artifact.artifactId && /^[a-f0-9]{64}$/.test(share.shareUuid))
+      .map((share) => ({ shareUuid: share.shareUuid, url: "/s/" + share.shareUuid, createdAt: share.createdAt })),
+  }));
+}
+
+function publicSharePage(artifact: PublishedArtifact): string {
+  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    + '<meta name="referrer" content="no-referrer"><title>' + escapeHtml(artifact.title) + '</title>'
+    + '<style>body{margin:0;background:#f7f5f0;color:#1f2937;font:16px/1.65 system-ui,-apple-system,sans-serif}'
+    + 'main{max-width:760px;margin:8vh auto;padding:32px;background:white;border:1px solid #e5e7eb;border-radius:20px}'
+    + 'h1{font-size:24px;line-height:1.3;margin:0 0 16px}p{color:#6b7280;font-size:13px}'
+    + 'pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:#faf9f6;padding:20px;border-radius:14px}'
+    + '@media(max-width:640px){main{margin:0;min-height:100vh;border:0;border-radius:0;padding:24px 18px;box-sizing:border-box}}</style>'
+    + '</head><body><main><h1>' + escapeHtml(artifact.title) + '</h1>'
+    + '<p>此文本由持有随机分享链接的用户共享。</p><pre>' + escapeHtml(artifact.content) + '</pre>'
+    + '</main></body></html>';
 }
 
 async function readJsonBody<T>(req: http.IncomingMessage, maxBytes = 1024 * 1024): Promise<T> {
@@ -119,6 +168,17 @@ export function createHatchServer(options?: ServerOptions): http.Server {
         return;
       }
 
+      if (method === "GET" && pathname.startsWith("/s/")) {
+        const match = pathname.match(/^\/s\/([a-f0-9]{64})$/);
+        const artifact = match ? auth.findPublishedArtifact(match[1]) : null;
+        if (!artifact) {
+          sendHtml(res, 404, "<!doctype html><html><head><meta charset=\"utf-8\"><title>Not found</title></head><body><main><h1>分享链接不可用</h1></main></body></html>");
+          return;
+        }
+        sendHtml(res, 200, publicSharePage(artifact));
+        return;
+      }
+
       if (method === "POST" && pathname === "/api/auth/login") {
         const body = await readJsonBody<{ email?: string; password?: string }>(req);
         const { token, user } = auth.login(body.email ?? "", body.password ?? "");
@@ -132,7 +192,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
             agentName: ctx.workspace.getAgentName(),
             workspaceFiles: ctx.workspace.listFiles(),
             spaces: ctx.store.read().spaces,
-            libraryArtifacts: ctx.store.read().libraryArtifacts,
+            libraryArtifacts: libraryArtifactsForOwner(ctx.store),
             pendingApprovals: ctx.sentinel.listPending(),
             activities: ctx.store.listActivities(50),
             chats: ctx.store.listChatConversations(),
@@ -167,7 +227,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
           agentName: ctx.workspace.getAgentName(),
           workspaceFiles: ctx.workspace.listFiles(),
           spaces: ctx.store.read().spaces,
-          libraryArtifacts: ctx.store.read().libraryArtifacts,
+          libraryArtifacts: libraryArtifactsForOwner(ctx.store),
           pendingApprovals: ctx.sentinel.listPending(),
           activities: ctx.store.listActivities(50),
           chats: ctx.store.listChatConversations(),
@@ -182,7 +242,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       }
 
       if (method === "GET" && pathname === "/api/library/artifacts") {
-        sendJson(res, 200, { artifacts: ctx.store.read().libraryArtifacts });
+        sendJson(res, 200, { artifacts: libraryArtifactsForOwner(ctx.store) });
         return;
       }
 
@@ -209,6 +269,53 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       }
 
       const libraryArtifactPath = pathname.match(/^\/api\/library\/artifacts\/([^/]+)$/);
+      const libraryPublishPath = pathname.match(/^\/api\/library\/artifacts\/([^/]+)\/publish$/);
+      if (method === "POST" && libraryPublishPath) {
+        const artifactId = safeLibraryArtifactSegment(libraryPublishPath[1]);
+        const artifact = ctx.store.read().libraryArtifacts.find((candidate) => candidate.artifactId === artifactId);
+        if (!artifact) throw new Error("NOT_FOUND: Library artifact not found");
+        if (ctx.store.read().approvals.some((approval) => approval.status === "pending" && approval.publicationArtifactId === artifactId)) {
+          throw new Error("CONFLICT: 该产物已有待处理的分享审批。");
+        }
+        const processId = "ui_" + ctx.user.userId;
+        ctx.sentinel.markProcessTainted(processId);
+        const proposal = ctx.sentinel.proposeAction({
+          processId,
+          title: "请求公开分享文本产物「" + artifact.title + "」",
+          connector: "Library Public Share",
+          actionType: "单次公开分享",
+          target: "持有随机链接者可查看；链接将在批准后生成",
+          payloadText: ("文本产物：" + artifact.title + "\n\n" + artifact.content).slice(0, 11_800),
+          piiScanText: artifact.content,
+          publicationArtifactId: artifact.artifactId,
+          publicationFingerprint: fingerprintArtifact(artifact.title, artifact.content),
+        });
+        sendJson(res, 200, { ...proposal, publicationArtifactId: artifactId });
+        return;
+      }
+
+      const librarySharePath = pathname.match(/^\/api\/library\/artifacts\/([^/]+)\/shares\/([a-f0-9]{64})$/);
+      if (method === "DELETE" && librarySharePath) {
+        const artifactId = safeLibraryArtifactSegment(librarySharePath[1]);
+        const shareUuid = librarySharePath[2];
+        const revoked = ctx.store.mutate((draft) => {
+          if (!draft.libraryArtifacts.some((candidate) => candidate.artifactId === artifactId)) {
+            throw new Error("NOT_FOUND: Library artifact not found");
+          }
+          const shares = Array.isArray(draft.publishedArtifacts) ? draft.publishedArtifacts : [];
+          const index = shares.findIndex((share) => share.artifactId === artifactId && share.shareUuid === shareUuid);
+          if (index < 0) throw new Error("NOT_FOUND: Public share not found");
+          shares.splice(index, 1);
+          draft.publishedArtifacts = shares;
+          return true;
+        });
+        if (revoked) {
+          ctx.store.logActivity("workspace", "Library", "撤销一个公开分享链接", "REVOKED");
+          sendJson(res, 200, { ok: true });
+        }
+        return;
+      }
+
       if (method === "PATCH" && libraryArtifactPath) {
         const artifactId = safeLibraryArtifactSegment(libraryArtifactPath[1]);
         const body = await readJsonBody<Record<string, unknown>>(req, 160 * 1024);
@@ -216,9 +323,20 @@ export function createHatchServer(options?: ServerOptions): http.Server {
           const artifact = draft.libraryArtifacts.find((candidate) => candidate.artifactId === artifactId);
           if (!artifact) throw new Error("NOT_FOUND: Library artifact not found");
           let changed = false;
-          if (Object.hasOwn(body, "title")) { artifact.title = boundedText(body.title, "产物标题", 160); changed = true; }
+          let publicationRelevantChanged = false;
+          if (Object.hasOwn(body, "title")) {
+            const nextTitle = boundedText(body.title, "产物标题", 160);
+            publicationRelevantChanged ||= nextTitle !== artifact.title;
+            artifact.title = nextTitle;
+            changed = true;
+          }
           if (Object.hasOwn(body, "subtitle")) { artifact.subtitle = boundedText(body.subtitle, "说明", 500, true); changed = true; }
-          if (Object.hasOwn(body, "content")) { artifact.content = boundedContent(body.content); changed = true; }
+          if (Object.hasOwn(body, "content")) {
+            const nextContent = boundedContent(body.content);
+            publicationRelevantChanged ||= nextContent !== artifact.content;
+            artifact.content = nextContent;
+            changed = true;
+          }
           if (Object.hasOwn(body, "type")) {
             if (body.type !== "DOC" && body.type !== "NOTE") throw new Error("INVALID_INPUT: 当前只支持文档和笔记。");
             artifact.type = body.type;
@@ -226,6 +344,15 @@ export function createHatchServer(options?: ServerOptions): http.Server {
           }
           if (!changed) throw new Error("INVALID_INPUT: 没有可更新的产物字段。");
           artifact.updatedAt = Date.now();
+          if (publicationRelevantChanged) {
+            for (const approval of draft.approvals) {
+              if (approval.status === "pending" && approval.publicationArtifactId === artifactId) {
+                approval.status = "denied";
+                approval.grantScope = "Deny";
+                approval.resolvedAt = Date.now();
+              }
+            }
+          }
           return artifact;
         });
         ctx.store.logActivity("workspace", "Library", `更新文本产物「${updated.title}」`, "ARTIFACT");
@@ -241,6 +368,13 @@ export function createHatchServer(options?: ServerOptions): http.Server {
           const [artifact] = draft.libraryArtifacts.splice(index, 1);
           draft.publishedArtifacts = (Array.isArray(draft.publishedArtifacts) ? draft.publishedArtifacts : [])
             .filter((share) => share.artifactId !== artifactId);
+          for (const approval of draft.approvals) {
+            if (approval.status === "pending" && approval.publicationArtifactId === artifactId) {
+              approval.status = "denied";
+              approval.grantScope = "Deny";
+              approval.resolvedAt = Date.now();
+            }
+          }
           return artifact;
         });
         ctx.store.logActivity("workspace", "Library", `删除文本产物「${removed.title}」`, "ARTIFACT");

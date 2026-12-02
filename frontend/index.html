@@ -1493,6 +1493,20 @@ function renderGoalsView() {
   `;
 }
 
+function renderArtifactShares(artifact) {
+  const shares = Array.isArray(artifact.publishedShares) ? artifact.publishedShares : [];
+  return shares.map(share => {
+    const shareUuid = share.shareUuid;
+    const shareUrl = escapeHtml(share.url);
+    return '<div class="mt-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">'
+      + '<div class="flex items-center justify-between gap-2"><a href="' + shareUrl + '" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-emerald-900 underline">打开随机分享链接</a>'
+      + '<span class="text-[10px] text-emerald-800">' + escapeHtml(new Date(Number(share.createdAt) || Date.now()).toLocaleString()) + '</span></div>'
+      + '<div class="flex gap-2"><button onclick="copyArtifactShare(&#39;' + artifact.id + '&#39;,&#39;' + shareUuid + '&#39;)" class="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-[11px] font-semibold text-emerald-900">复制链接</button>'
+      + '<button onclick="revokeArtifactShare(&#39;' + artifact.id + '&#39;,&#39;' + shareUuid + '&#39;)" class="px-2.5 py-1 rounded-lg bg-white border border-red-200 text-[11px] font-semibold text-red-700">撤销</button></div>'
+      + '</div>';
+  }).join('');
+}
+
 function renderLibraryView() {
   const files = Object.keys(appState.workspaceFiles);
   const currentContent = appState.workspaceFiles[appState.activeWorkspaceFile] || '';
@@ -1525,9 +1539,11 @@ function renderLibraryView() {
                 </div>
                 <h3 class="text-[14.5px] font-bold text-gray-900">${escapeHtml(art.title)}</h3>
                 <p class="text-xs text-gray-500 mt-1">${escapeHtml(art.subtitle)}</p>
+                ${renderArtifactShares(art)}
               </div>
               <div class="flex items-center gap-2 pt-2 border-t border-gray-100">
                 <button onclick="openArtifactModal('${art.id}')" class="flex-1 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-semibold transition">查看详情</button>
+                <button onclick="requestPublishArtifact('${art.id}')" class="px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold transition">申请公开分享</button>
                 <button onclick="deleteLibraryArtifact('${art.id}')" class="px-3 py-1.5 rounded-xl bg-white border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold transition">删除</button>
               </div>
             </div>
@@ -1965,6 +1981,7 @@ function openApprovalModal(apr) {
       </div>
 
       <p class="text-[13px] text-gray-600 leading-relaxed">${escapeHtml(apr.summary)}</p>
+      ${apr.publicationArtifactId ? '<div class="p-3 rounded-2xl bg-blue-50 border border-blue-200 space-y-2"><div class="text-xs font-bold text-blue-900">批准后将公开的完整文本</div><pre class="max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-xs text-blue-950">' + escapeHtml(apr.publicationContent || apr.payloadText || '') + '</pre></div>' : ''}
 
       <!-- Highlighted PII / Financial Readback Box -->
       ${apr.piiHighlights && apr.piiHighlights.length ? `
@@ -2008,10 +2025,10 @@ function openApprovalModal(apr) {
 
       ${liveBackendMode ? `
       <div class="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
-        此审批 10 分钟后自动拒绝。本机目前没有接入对应的外部动作执行器；授权只记录决定，不会发送数据、下单或修改外部账户。
+        此审批 10 分钟后自动拒绝。${apr.publicationArtifactId ? '批准后会创建随机链接；任何拿到链接的人都可以查看上方文本，你也可以随时撤销链接。' : '本机目前没有接入对应的外部动作执行器；授权只记录决定，不会发送数据、下单或修改外部账户。'}
       </div>
       <div class="grid grid-cols-2 gap-2 pt-1">
-        <button onclick="resolveApproval('Allow once')" class="py-2.5 px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition">记录单次授权</button>
+        <button onclick="resolveApproval('Allow once')" class="py-2.5 px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition">${apr.publicationArtifactId ? '批准并生成链接' : '记录单次授权'}</button>
         <button onclick="resolveApproval('Deny')" class="py-2.5 px-3 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold transition">拒绝并拦截</button>
       </div>
       ` : `
@@ -2495,6 +2512,61 @@ async function deleteLibraryArtifact(artifactId) {
   } catch (err) { showToast(err.message || '文本产物删除失败。', 'danger'); }
 }
 
+async function requestPublishArtifact(artifactId) {
+  const artifact = appState.artifacts.find(item => item.id === artifactId);
+  if (!artifact) return;
+  if (!liveBackendMode) { showToast('请先登录本机服务，再申请公开分享。', 'danger'); return; }
+  try {
+    const proposal = await apiJson('/api/library/artifacts/' + encodeURIComponent(artifactId) + '/publish', { method: 'POST' });
+    if (proposal.status !== 'pending' || !proposal.approvalId) throw new Error('Sentinel 未创建有效待审批记录。');
+    const approval = {
+      id: proposal.approvalId,
+      title: '申请公开分享「' + artifact.title + '」',
+      connector: 'Library Public Share',
+      actionType: '单次公开分享',
+      target: '持有随机链接者可查看',
+      tainted: Boolean(proposal.tainted),
+      highRisk: Boolean(proposal.highRisk),
+      isPayment: Boolean(proposal.highRisk),
+      piiHighlights: proposal.piiHighlights || [],
+      taintReason: proposal.taintReason || '请核对将被公开的完整文本。',
+      summary: '批准后会立即生成一个高熵随机链接。链接持有者可读取这份文本快照；文档之后的修改不会改写此快照，且每个新版本都需要重新审批。',
+      publicationArtifactId: artifact.id,
+      publicationContent: artifact.content,
+      payloadText: proposal.payloadText || '',
+      expiresAt: proposal.expiresAt,
+    };
+    _origEnqueueApproval(approval);
+    await refreshBackendActivities();
+  } catch (err) { showToast(err.message || '分享审批申请失败。', 'danger'); }
+}
+
+async function copyArtifactShare(artifactId, shareUuid) {
+  const artifact = appState.artifacts.find(item => item.id === artifactId);
+  const share = artifact?.publishedShares?.find(item => item.shareUuid === shareUuid);
+  if (!share) return;
+  const url = new URL(share.url, window.location.origin).toString();
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast('分享链接已复制');
+  } catch {
+    window.prompt('复制公开分享链接：', url);
+  }
+}
+
+async function revokeArtifactShare(artifactId, shareUuid) {
+  const artifact = appState.artifacts.find(item => item.id === artifactId);
+  if (!artifact?.publishedShares?.some(item => item.shareUuid === shareUuid)
+    || !window.confirm('撤销此公开分享链接？拿到链接的人将无法继续查看。')) return;
+  try {
+    await apiJson('/api/library/artifacts/' + encodeURIComponent(artifactId) + '/shares/' + encodeURIComponent(shareUuid), { method: 'DELETE' });
+    artifact.publishedShares = artifact.publishedShares.filter(item => item.shareUuid !== shareUuid);
+    await refreshBackendActivities();
+    renderApp();
+    showToast('公开分享链接已撤销');
+  } catch (err) { showToast(err.message || '撤销分享链接失败。', 'danger'); }
+}
+
 async function saveMessageToLibrary(messageId) {
   const chat = appState.chats[appState.activeChatId] || appState.chats.main;
   const message = chat.messages.find(item => item.id === messageId && item.sender === 'muse' && item.type === 'text');
@@ -2904,14 +2976,45 @@ function mapLibraryArtifact(record) {
     content: typeof record.content === 'string' ? record.content.slice(0, 60_000) : '',
     createdAt: record.createdAt || Date.now(),
     updatedAt: Number(record.updatedAt) || Number(record.createdAt) || Date.now(),
+    publishedShares: Array.isArray(record.publishedShares) ? record.publishedShares
+      .filter(share => share && typeof share.shareUuid === 'string' && /^[a-f0-9]{64}$/.test(share.shareUuid)
+        && share.url === '/s/' + share.shareUuid)
+      .map(share => ({ shareUuid: share.shareUuid, url: share.url, createdAt: Number(share.createdAt) || Date.now() })) : [],
   };
+}
+
+function mapSentinelApproval(record) {
+  if (!record || typeof record !== 'object' || typeof record.approvalId !== 'string') return null;
+  return {
+    id: record.approvalId, title: record.title, connector: record.connector, actionType: record.actionType,
+    target: record.target, tainted: record.tainted,
+    taintReason: record.taintReason || (record.tainted ? '该提案来源未通过 Runtime 身份认证。' : '需要人类确认。'),
+    piiHighlights: Array.isArray(record.piiHighlights) ? record.piiHighlights : [], isPayment: Boolean(record.highRisk),
+    publicationArtifactId: record.publicationArtifactId,
+    publicationContent: appState.artifacts.find(item => item.id === record.publicationArtifactId)?.content || '',
+    stripeVirtualCard: undefined,
+    summary: record.payloadText || record.title,
+    onApproveMsg: '✅ 已获 Sentinel 后端放行并记录至审计日志。'
+  };
+}
+
+async function refreshLibraryAndPendingApprovals() {
+  const [library, approvals] = await Promise.all([
+    apiJson('/api/library/artifacts'),
+    apiJson('/api/sentinel/pending'),
+  ]);
+  if (Array.isArray(library.artifacts)) appState.artifacts = library.artifacts.map(mapLibraryArtifact).filter(Boolean);
+  if (Array.isArray(approvals.pending)) appState.sentinelQueue = approvals.pending.map(mapSentinelApproval).filter(Boolean);
 }
 
 function applyLibraryArtifact(record) {
   const artifact = mapLibraryArtifact(record);
   if (!artifact) throw new Error('服务端返回了无效的文本产物记录。');
   const index = appState.artifacts.findIndex(item => item.id === artifact.id);
-  if (index >= 0) appState.artifacts[index] = artifact;
+  if (index >= 0) {
+    if (!Array.isArray(record.publishedShares)) artifact.publishedShares = appState.artifacts[index].publishedShares || [];
+    appState.artifacts[index] = artifact;
+  }
   else appState.artifacts.unshift(artifact);
   return artifact;
 }
@@ -2971,15 +3074,7 @@ function hydrateFromBackend(payload) {
     appState.artifacts = payload.libraryArtifacts.map(mapLibraryArtifact).filter(Boolean);
   }
   if (Array.isArray(payload.pendingApprovals)) {
-    appState.sentinelQueue = payload.pendingApprovals.map(a => ({
-      id: a.approvalId, title: a.title, connector: a.connector, actionType: a.actionType,
-      target: a.target, tainted: a.tainted,
-      taintReason: a.taintReason || (a.tainted ? '该提案来源未通过 Runtime 身份认证。' : '需要人类确认。'),
-      piiHighlights: a.piiHighlights || [], isPayment: a.highRisk,
-      stripeVirtualCard: undefined,
-      summary: a.payloadText || a.title,
-      onApproveMsg: '✅ 已获 Sentinel 后端放行并记录至审计日志。'
-    }));
+    appState.sentinelQueue = payload.pendingApprovals.map(mapSentinelApproval).filter(Boolean);
   }
   if (Array.isArray(payload.activities)) {
     appState.activityLog = payload.activities.map(a => ({
@@ -3081,20 +3176,45 @@ resolveApproval = async function(decision) {
     try {
       const result = await apiJson('/api/sentinel/decide/' + encodeURIComponent(apr.id), { method: 'POST', body: JSON.stringify({ grantScope: decision }) });
       if (!['approved', 'denied'].includes(result.status)) throw new Error('Sentinel 未确认此审批决定。');
+      if (apr.publicationArtifactId && result.status === 'approved'
+        && (!/^[a-f0-9]{64}$/.test(result.shareUuid || '') || result.shareUrl !== '/s/' + result.shareUuid)) {
+        throw new Error('审批通过，但服务端没有返回有效的公开分享链接。');
+      }
       appState.sentinelQueue = appState.sentinelQueue.filter(item => item.id !== apr.id);
       appState.activeApproval = null;
       closeSentinelModal();
       const chat = appState.chats[appState.activeChatId] || appState.chats.main;
       if (result.status === 'denied') {
-        pushMuseBubbles(chat, [`Sentinel 已记录拒绝「${apr.title}」。当前版本没有执行该外部动作。`]);
-        showToast(`已拒绝：${apr.title}`, 'danger');
+        pushMuseBubbles(chat, [apr.publicationArtifactId ? '分享申请已拒绝，未生成公开链接。' : 'Sentinel 已记录拒绝「' + apr.title + '」。当前版本没有执行该外部动作。']);
+        showToast('已拒绝：' + apr.title, 'danger');
+      } else if (apr.publicationArtifactId) {
+        const artifact = appState.artifacts.find(item => item.id === apr.publicationArtifactId);
+        if (!artifact) throw new Error('已生成分享链接，但 Library 中找不到对应文本产物。');
+        const share = { shareUuid: result.shareUuid, url: result.shareUrl, createdAt: Date.now() };
+        artifact.publishedShares = [share, ...(artifact.publishedShares || []).filter(item => item.shareUuid !== share.shareUuid)];
+        const fullUrl = new URL(result.shareUrl, window.location.origin).toString();
+        pushMuseBubbles(chat, ['公开分享已获单次批准，随机链接已生成：' + fullUrl + '。你可以在 Library 复制或撤销链接。']);
+        showToast('公开分享已获批准并生成链接', 'sentinel');
       } else {
-        pushMuseBubbles(chat, [`Sentinel 已记录单次授权「${apr.title}」。当前版本没有连接对应动作执行器，因此没有发送数据或修改外部账户。`]);
+        pushMuseBubbles(chat, ['Sentinel 已记录单次授权「' + apr.title + '」。当前版本没有连接对应动作执行器，因此没有发送数据或修改外部账户。']);
         showToast('已记录单次授权；未执行外部动作', 'sentinel');
       }
       await refreshBackendActivities();
       renderApp();
-    } catch (err) { showToast(err.message, 'danger'); return; }
+    } catch (err) {
+      if (apr.publicationArtifactId && /已自动拒绝|already been resolved|has expired and was denied/.test(err.message || '')) {
+        appState.activeApproval = null;
+        appState.sentinelQueue = appState.sentinelQueue.filter(item => item.id !== apr.id);
+        closeSentinelModal();
+        try { await refreshLibraryAndPendingApprovals(); } catch (refreshErr) {}
+        await refreshBackendActivities();
+        renderApp();
+        showToast('产物已更改或审批已失效，分享申请已关闭；如仍需分享，请重新申请。', 'danger');
+        return;
+      }
+      showToast(err.message, 'danger');
+      return;
+    }
     return;
   }
   return _origResolveApproval(decision);

@@ -5,6 +5,11 @@ import type { ApprovalRecord, GrantScope, PiiHighlight } from "./types.js";
 const DECISIONS = new Set<GrantScope>(["Allow once", "Deny"]);
 const APPROVAL_TTL_MS = 10 * 60 * 1000;
 const MAX_APPROVALS = 200;
+const MAX_PUBLIC_SHARES = 500;
+
+export function fingerprintArtifact(title: string, content: string): string {
+  return crypto.createHash("sha256").update(JSON.stringify([title, content])).digest("hex");
+}
 
 const PII_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
   { label: "家庭住址/街道", pattern: /\b\d{2,5}\s+[A-Za-z0-9\s]+(?:St|Street|Ave|Avenue|Rd|Road|Terrace|Blvd|Ln|Lane|Dr|Drive|Apt)\b/i },
@@ -26,6 +31,9 @@ export interface ProposeActionInput {
   payloadText?: string;
   isPayment?: boolean;
   amountUsd?: number;
+  piiScanText?: string;
+  publicationArtifactId?: string;
+  publicationFingerprint?: string;
 }
 
 export interface ProposeActionResult {
@@ -87,6 +95,19 @@ export class SentinelPolicyEngine {
     if (typeof payloadText !== "string" || payloadText.length > 12_000) {
       throw new Error("INVALID_INPUT: Proposed action content exceeds the 12,000 character limit.");
     }
+    const piiScanText = input.piiScanText ?? "";
+    if (typeof piiScanText !== "string" || Array.from(piiScanText).length > 30_000) {
+      throw new Error("INVALID_INPUT: PII scan content exceeds the 30,000 character limit.");
+    }
+    if (input.publicationArtifactId !== undefined && !/^[a-zA-Z0-9_-]{1,100}$/.test(input.publicationArtifactId)) {
+      throw new Error("INVALID_INPUT: Invalid publication artifact id.");
+    }
+    if (input.publicationFingerprint !== undefined && !/^[a-f0-9]{64}$/.test(input.publicationFingerprint)) {
+      throw new Error("INVALID_INPUT: Invalid publication fingerprint.");
+    }
+    if (Boolean(input.publicationArtifactId) !== Boolean(input.publicationFingerprint)) {
+      throw new Error("INVALID_INPUT: Publication approval metadata is incomplete.");
+    }
     if (input.isPayment !== undefined && typeof input.isPayment !== "boolean") {
       throw new Error("INVALID_INPUT: Invalid payment risk flag.");
     }
@@ -94,7 +115,7 @@ export class SentinelPolicyEngine {
       throw new Error("INVALID_INPUT: Payment amount is outside the supported range.");
     }
 
-    const combinedText = [title, connector, actionType, target, payloadText].join("\n");
+    const combinedText = [title, connector, actionType, target, payloadText, piiScanText].join("\n");
     const piiHighlights = this.scanPii(combinedText);
     const isPayment = Boolean(input.isPayment) || PAYMENT_TERMS.test(combinedText) || input.amountUsd !== undefined;
     const highRisk = isPayment || piiHighlights.length > 0;
@@ -124,6 +145,8 @@ export class SentinelPolicyEngine {
       createdAt,
       expiresAt,
       taintReason,
+      ...(input.publicationArtifactId ? { publicationArtifactId: input.publicationArtifactId } : {}),
+      ...(input.publicationFingerprint ? { publicationFingerprint: input.publicationFingerprint } : {}),
     };
 
     this.store.mutateWithActivity((draft) => {
@@ -143,7 +166,7 @@ export class SentinelPolicyEngine {
     return { status: "pending", approvalId, tainted, highRisk, piiHighlights, taintReason, expiresAt };
   }
 
-  public decideOutOfBand(approvalId: string, grantScope: GrantScope): ApprovalRecord {
+  public decideOutOfBand(approvalId: string, grantScope: GrantScope): ApprovalRecord & { shareUuid?: string; shareUrl?: string } {
     if (!/^[a-zA-Z0-9_-]{1,80}$/.test(approvalId)) throw new Error("INVALID_INPUT: Invalid approval id.");
     if (!DECISIONS.has(grantScope)) {
       throw new Error("PERMISSION_DENIED: Only one-time authorization or denial is supported until a connector executor is available.");
@@ -159,25 +182,64 @@ export class SentinelPolicyEngine {
         record.status = "denied";
         record.grantScope = "Deny";
         record.resolvedAt = now;
-        return { expired: true as const };
+        return { expired: true as const, stale: false as const };
+      }
+      let shareUuid: string | undefined;
+      if (grantScope === "Allow once" && record.publicationArtifactId) {
+        const artifact = draft.libraryArtifacts.find((item) => item.artifactId === record.publicationArtifactId);
+        if (!artifact || !record.publicationFingerprint
+          || fingerprintArtifact(artifact.title, artifact.content) !== record.publicationFingerprint) {
+          record.status = "denied";
+          record.grantScope = "Deny";
+          record.resolvedAt = now;
+          return {
+            expired: false as const,
+            stale: true as const,
+            record: { ...record, piiHighlights: record.piiHighlights.map((item) => ({ ...item })) },
+          };
+        }
+        if (!Array.isArray(draft.publishedArtifacts)) draft.publishedArtifacts = [];
+        if (draft.publishedArtifacts.length >= MAX_PUBLIC_SHARES) {
+          throw new Error("CONFLICT: 当前账号的公开分享数量已达上限，请先撤销旧链接。");
+        }
+        shareUuid = crypto.randomBytes(32).toString("hex");
+        draft.publishedArtifacts.unshift({
+          shareUuid,
+          artifactId: artifact.artifactId,
+          title: artifact.title,
+          content: artifact.content,
+          createdAt: now,
+        });
       }
       record.status = grantScope === "Deny" ? "denied" : "approved";
       record.grantScope = grantScope;
       record.resolvedAt = now;
-      return { expired: false as const, record: { ...record, piiHighlights: record.piiHighlights.map((item) => ({ ...item })) } };
+      return {
+        expired: false as const,
+        stale: false as const,
+        shareUuid,
+        record: { ...record, piiHighlights: record.piiHighlights.map((item) => ({ ...item })) },
+      };
     },
       "sentinel",
       "Sentinel Out-of-Band UI",
       (result) => result.expired
-        ? `过期审批 ${approvalId} 已自动拒绝；没有执行外部动作`
-        : `用户裁决 ${approvalId}：${grantScope}；本版本没有外部动作执行器`,
-      (result) => result.expired ? "EXPIRED" : result.record.status === "denied" ? "DENIED" : "AUTHORIZED"
+        ? "过期审批 " + approvalId + " 已自动拒绝；没有执行外部动作"
+        : result.stale
+        ? "产物内容在审批期间已更改，公开分享申请 " + approvalId + " 已自动拒绝"
+        : result.shareUuid
+        ? "用户单次批准 Library 产物公开分享（" + approvalId + "）"
+        : "用户裁决 " + approvalId + "：" + grantScope + "；本版本没有外部动作执行器",
+      (result) => result.expired ? "EXPIRED" : result.stale ? "STALE" : result.record.status === "denied" ? "DENIED" : result.shareUuid ? "PUBLISHED" : "AUTHORIZED"
     );
     if (outcome.expired) {
       throw new Error("CONFLICT: This approval has expired and was denied.");
     }
+    if (outcome.stale) {
+      throw new Error("CONFLICT: 文档在审批期间已更改，分享申请已自动拒绝；请重新申请。");
+    }
     const updated = outcome.record;
-    return updated;
+    return outcome.shareUuid ? { ...updated, shareUuid: outcome.shareUuid, shareUrl: `/s/${outcome.shareUuid}` } : updated;
   }
 
   public listPending(): ApprovalRecord[] {

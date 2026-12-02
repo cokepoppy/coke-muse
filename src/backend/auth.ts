@@ -5,6 +5,7 @@ import { AccessibilityBrowserSubAgent } from "./browserSubAgent.js";
 import { HatchWorkspaceEngine } from "./hatchRuntime.js";
 import { SentinelPolicyEngine } from "./sentinelGateway.js";
 import { HatchStateStore } from "./store.js";
+import type { PersistedState, PublishedArtifact } from "./types.js";
 
 export interface DemoAccount {
   userId: string;
@@ -59,8 +60,7 @@ export interface UserSandboxContext {
 
 /**
  * Multi-tenant auth & per-user isolated Hatch Sandbox Manager.
- * Mirrors Meta Muse's per-user dedicated VM isolation: Alex and Sarah never share
- * workspace files, Sentinel approvals, Spaces, or Activity logs.
+ * Alex and Sarah never share workspace files, Sentinel approvals, Spaces, or Activity logs.
  */
 export class AuthAndTenantManager {
   private readonly rootWorkspaceDir: string;
@@ -119,6 +119,55 @@ export class AuthAndTenantManager {
     const acc = DEMO_ACCOUNTS.find((a) => a.userId === userId);
     if (!acc) return null;
     return this.getOrCreateSandbox(acc);
+  }
+
+  public findPublishedArtifact(shareUuid: string): PublishedArtifact | null {
+    if (!/^[a-f0-9]{64}$/.test(shareUuid)) return null;
+    const match = (value: unknown): PublishedArtifact | null => {
+      if (!value || typeof value !== "object") return null;
+      const record = value as Partial<PublishedArtifact>;
+      if (record.shareUuid !== shareUuid
+        || typeof record.artifactId !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(record.artifactId)
+        || typeof record.title !== "string" || record.title.length > 160
+        || typeof record.content !== "string" || Array.from(record.content).length > 30_000
+        || !Number.isFinite(record.createdAt)) return null;
+      return {
+        shareUuid,
+        artifactId: record.artifactId,
+        title: record.title,
+        content: record.content,
+        createdAt: record.createdAt as number,
+      };
+    };
+
+    for (const account of DEMO_ACCOUNTS) {
+      const existing = this.sandboxes.get(account.userId);
+      if (existing) {
+        const found = (Array.isArray(existing.store.read().publishedArtifacts)
+          ? existing.store.read().publishedArtifacts : []).find((record) => record.shareUuid === shareUuid);
+        const result = match(found);
+        if (result) return result;
+        continue;
+      }
+
+      const userRoot = path.join(this.rootWorkspaceDir, account.userId);
+      try {
+        const directoryStat = fs.lstatSync(userRoot);
+        const realUserRoot = fs.realpathSync(userRoot);
+        if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()
+          || !realUserRoot.startsWith(this.rootWorkspaceDir + path.sep)) continue;
+        const statePath = path.join(realUserRoot, "hatch_state.json");
+        const stateStat = fs.lstatSync(statePath);
+        if (!stateStat.isFile() || stateStat.isSymbolicLink()) continue;
+        const loaded = JSON.parse(fs.readFileSync(statePath, "utf-8")) as Partial<PersistedState>;
+        const shares = Array.isArray(loaded?.publishedArtifacts) ? loaded.publishedArtifacts : [];
+        const result = match(shares.find((record) => record?.shareUuid === shareUuid));
+        if (result) return result;
+      } catch {
+        // A missing or malformed tenant state is indistinguishable from an unknown share.
+      }
+    }
+    return null;
   }
 
   private getOrCreateSandbox(acc: DemoAccount): UserSandboxContext {

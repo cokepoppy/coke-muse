@@ -39,6 +39,8 @@ export interface ApprovalRecord {
   expiresAt?: number;
   taintReason?: string;
   resolvedAt?: number;
+  publicationArtifactId?: string;
+  publicationFingerprint?: string;
 }
 
 export interface ActivityItem {

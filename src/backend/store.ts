@@ -96,6 +96,22 @@ export class HatchStateStore {
           && Number.isFinite(artifact.updatedAt)
         ))
         .slice(0, 100);
+      const publishedArtifacts = Array.isArray(migrated.publishedArtifacts) ? migrated.publishedArtifacts : [];
+      migrated.publishedArtifacts = publishedArtifacts
+        .filter((share) => Boolean(
+          share
+          && typeof share === "object"
+          && typeof share.shareUuid === "string"
+          && /^[a-f0-9]{64}$/.test(share.shareUuid)
+          && typeof share.artifactId === "string"
+          && /^[a-zA-Z0-9_-]{1,100}$/.test(share.artifactId)
+          && typeof share.title === "string"
+          && share.title.length <= 160
+          && typeof share.content === "string"
+          && Array.from(share.content).length <= 30_000
+          && Number.isFinite(share.createdAt)
+        ))
+        .slice(0, 500);
       const conversations = Array.isArray(migrated.chatConversations) ? migrated.chatConversations : [];
       migrated.chatConversations = conversations
         .filter((conversation) => Boolean(
