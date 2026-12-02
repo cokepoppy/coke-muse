@@ -21,7 +21,10 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024 }, (req, res) => {
   }
   headers.host = upstream.host;
   headers['x-forwarded-for'] = req.socket.remoteAddress || '';
-  headers['x-forwarded-proto'] = 'http';
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  headers['x-forwarded-proto'] = forwardedProto === 'https' || forwardedProto === 'http'
+    ? forwardedProto
+    : 'http';
   headers['x-forwarded-host'] = req.headers.host || '';
 
   const upstreamRequest = http.request({

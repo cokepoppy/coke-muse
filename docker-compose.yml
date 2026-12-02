@@ -11,6 +11,8 @@ services:
       HOST: 0.0.0.0
       PORT: "8080"
       NODE_ENV: production
+      MUSE_AUTH_USERNAME: ${MUSE_AUTH_USERNAME:?Set MUSE_AUTH_USERNAME in the local .env file}
+      MUSE_AUTH_PASSWORD_HASH: ${MUSE_AUTH_PASSWORD_HASH:?Set MUSE_AUTH_PASSWORD_HASH in the local .env file}
       MUSE_RUNTIME_URL: http://muse-runtime:8090
       MUSE_RUNTIME_TOKEN: ${MUSE_RUNTIME_TOKEN:?Set MUSE_RUNTIME_TOKEN in the local .env file}
       MUSE_BROWSER_URL: http://muse-browser-worker:8092

@@ -14,6 +14,8 @@
 npm run configure:local -- "/absolute/path/to/protected/deepseek-key"
 ```
 
+首次配置还会生成 Muse 登录用户名 `muse` 和随机密码，并只在终端显示一次；请保存密码，通过站内登录页使用。`.env` 只保存 scrypt 密码哈希，后续重复运行不会覆盖已有配置。
+
 Docker Desktop 启动后，在项目根目录运行：
 
 ```sh
