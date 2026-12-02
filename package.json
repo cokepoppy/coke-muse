@@ -7,7 +7,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/backend/server.js",
-    "dev": "npm run build && npm start"
+    "dev": "npm run build && npm start",
+    "configure:local": "node scripts/configure-local-env.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",

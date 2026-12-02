@@ -1,0 +1,15 @@
+FROM node:24-bookworm-slim
+
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=8090
+WORKDIR /app
+
+COPY runtime/package.json runtime/package-lock.json ./
+RUN npm ci --omit=dev
+COPY runtime/server.mjs ./server.mjs
+
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin hatch \
+    && mkdir -p /home/hatch/.dsh /tmp/muse-runtime /tmp/dsh-cache \
+    && chown -R 10001:10001 /home/hatch/.dsh /tmp/muse-runtime /tmp/dsh-cache
+
+USER 10001:10001
+CMD ["node", "server.mjs"]

@@ -8,12 +8,20 @@
 
 ## 本机运行
 
+首次启动前，用本机受保护的 DeepSeek key 文件配置 `.env`。脚本只检查文件权限并记录文件路径，不读取或复制 key 值；`.env` 以当前用户可读写的权限创建，并由 Git 与 Docker build context 排除：
+
+```sh
+npm run configure:local -- "/absolute/path/to/protected/deepseek-key"
+```
+
 Docker Desktop 启动后，在项目根目录运行：
 
 ```sh
 docker compose up --build -d
 ```
 
-然后打开 <http://127.0.0.1:8080/>。Web/API 端口只发布到 Mac 本机回环地址；运行时使用非 root 用户、只读根文件系统、Docker 默认 seccomp、无新增 capabilities 和无特权提升。工作区保存在 Docker 命名卷 `coke-muse-workspace` 中，执行 `docker compose down` 不会删除该卷。
+然后打开 <http://127.0.0.1:8080/>。Web/API 端口只发布到 Mac 本机回环地址。DSH Runtime Cell 与模型出口网关分别运行在加固容器中：Runtime 没有宿主目录、密钥文件、Docker socket 或直接互联网出口，通用终端、文件、网页和子 Agent 工具均关闭；出口网关只代理 DeepSeek 的 `/models` 与 `/chat/completions`，并在网关内读取 key。各容器使用非 root 用户、只读根文件系统、Docker 默认 seccomp、无新增 capabilities、无特权提升和资源限制。
+
+应用工作区和 DSH 对话会话分别保存在命名卷 `coke-muse-workspace` 与 `coke-muse-dsh-state`；执行 `docker compose down` 不会删除这些数据。
 
 本仓库不包含 `backup/` 原始材料、运行时工作区、API key 或其他本机凭据。

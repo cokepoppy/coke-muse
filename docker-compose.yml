@@ -11,6 +11,8 @@ services:
       HOST: 0.0.0.0
       PORT: "8080"
       NODE_ENV: production
+      MUSE_RUNTIME_URL: http://muse-runtime:8090
+      MUSE_RUNTIME_TOKEN: ${MUSE_RUNTIME_TOKEN:?Set MUSE_RUNTIME_TOKEN in the local .env file}
     ports:
       - "127.0.0.1:${MUSE_PORT:-8080}:8080"
     volumes:
@@ -46,13 +48,129 @@ services:
         max-size: 10m
         max-file: "3"
     networks:
-      - muse-private
+      - muse-api
+    depends_on:
+      muse-runtime:
+        condition: service_healthy
+
+  muse-runtime:
+    build:
+      context: .
+      dockerfile: runtime/Dockerfile.runtime
+    image: coke-muse-dsh-runtime:local
+    container_name: coke-muse-dsh-runtime
+    init: true
+    user: "10001:10001"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8090"
+      MUSE_RUNTIME_TOKEN: ${MUSE_RUNTIME_TOKEN:?Set MUSE_RUNTIME_TOKEN in the local .env file}
+      MUSE_GATEWAY_TOKEN: ${MUSE_GATEWAY_TOKEN:?Set MUSE_GATEWAY_TOKEN in the local .env file}
+    volumes:
+      - muse-dsh-state:/home/hatch/.dsh
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 96
+    mem_limit: 1024m
+    cpus: 1.0
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 2048
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8090/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - muse-api
+      - muse-model-private
+    depends_on:
+      muse-model-gateway:
+        condition: service_healthy
+
+  muse-model-gateway:
+    build:
+      context: .
+      dockerfile: runtime/Dockerfile.gateway
+    image: coke-muse-model-gateway:local
+    container_name: coke-muse-model-gateway
+    init: true
+    user: "10001:10001"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8081"
+      DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
+      MUSE_GATEWAY_TOKEN: ${MUSE_GATEWAY_TOKEN:?Set MUSE_GATEWAY_TOKEN in the local .env file}
+    secrets:
+      - deepseek_api_key
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 48
+    mem_limit: 128m
+    cpus: 0.25
+    ulimits:
+      nofile:
+        soft: 256
+        hard: 512
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8081/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - muse-model-private
+      - muse-model-egress
 
 volumes:
   muse-workspace:
     name: coke-muse-workspace
+  muse-dsh-state:
+    name: coke-muse-dsh-state
+
+secrets:
+  deepseek_api_key:
+    file: ${DEEPSEEK_KEY_FILE:?Set DEEPSEEK_KEY_FILE in the local .env file}
 
 networks:
-  muse-private:
-    name: coke-muse-private
+  muse-api:
+    name: coke-muse-api
+    internal: true
+  muse-model-private:
+    name: coke-muse-model-private
+    internal: true
+  muse-model-egress:
+    name: coke-muse-model-egress
     internal: true

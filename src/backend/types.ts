@@ -7,7 +7,7 @@ export type GrantScope =
 
 export type ApprovalStatus = "pending" | "approved" | "denied";
 
-export type ActivityCategory = "sentinel" | "browser" | "workspace" | "loop";
+export type ActivityCategory = "sentinel" | "browser" | "workspace" | "loop" | "agent";
 
 export interface PiiHighlight {
   label: string;

@@ -26,6 +26,25 @@ async function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
   return (text ? JSON.parse(text) : {}) as T;
 }
 
+async function readJsonBodyLimited<T>(req: http.IncomingMessage, maxBytes: number): Promise<T> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let tooLarge = false;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buffer.length;
+    if (totalBytes > maxBytes) {
+      tooLarge = true;
+      chunks.length = 0;
+    } else if (!tooLarge) {
+      chunks.push(buffer);
+    }
+  }
+  if (tooLarge) throw new Error("PAYLOAD_TOO_LARGE: 请求内容超出限制。");
+  const text = Buffer.concat(chunks).toString("utf-8").trim();
+  return (text ? JSON.parse(text) : {}) as T;
+}
+
 function extractToken(req: http.IncomingMessage): string | null {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith("Bearer ")) {
@@ -133,6 +152,59 @@ export function createHatchServer(options?: ServerOptions): http.Server {
 
       if (method === "GET" && pathname === "/api/workspace/files") {
         sendJson(res, 200, { agentName: ctx.workspace.getAgentName(), files: ctx.workspace.listFiles() });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/chat") {
+        const body = await readJsonBodyLimited<{ conversationId?: string; message?: string }>(req, 20 * 1024);
+        const conversationId = body.conversationId ?? "";
+        const message = body.message?.trim() ?? "";
+        if (!/^[a-zA-Z0-9_-]{1,80}$/.test(conversationId) || !message || message.length > 12_000) {
+          sendJson(res, 400, { error: "对话内容格式不正确或超过长度限制。" });
+          return;
+        }
+
+        const runtimeToken = process.env.MUSE_RUNTIME_TOKEN;
+        const runtimeUrl = process.env.MUSE_RUNTIME_URL ?? "http://muse-runtime:8090";
+        if (!runtimeToken) {
+          sendJson(res, 503, { error: "DSH Runtime 尚未配置。" });
+          return;
+        }
+
+        let parsedRuntimeUrl: URL;
+        try {
+          parsedRuntimeUrl = new URL(runtimeUrl);
+        } catch {
+          sendJson(res, 503, { error: "DSH Runtime 地址配置无效。" });
+          return;
+        }
+        if (parsedRuntimeUrl.protocol !== "http:" || parsedRuntimeUrl.hostname !== "muse-runtime" || parsedRuntimeUrl.port !== "8090") {
+          sendJson(res, 503, { error: "DSH Runtime 地址配置无效。" });
+          return;
+        }
+
+        try {
+          const runtimeRes = await fetch(new URL("/run", parsedRuntimeUrl), {
+            method: "POST",
+            redirect: "error",
+            headers: { authorization: `Bearer ${runtimeToken}`, "content-type": "application/json" },
+            body: JSON.stringify({ userId: ctx.user.userId, conversationId, message }),
+            signal: AbortSignal.timeout(180_000),
+          });
+          const runtimeData = await runtimeRes.json().catch(() => null) as { sessionId?: unknown; message?: unknown } | null;
+          if (runtimeRes.status === 409) {
+            sendJson(res, 409, { error: "这条对话已有一条回复正在生成，请稍等片刻再试。" });
+            return;
+          }
+          if (!runtimeRes.ok || typeof runtimeData?.sessionId !== "string" || typeof runtimeData.message !== "string") {
+            sendJson(res, 502, { error: "DSH 暂时无法生成回复，请稍后重试。" });
+            return;
+          }
+          ctx.store.logActivity("agent", "Muse DSH Runtime", "完成一轮真实模型对话", "REPLY");
+          sendJson(res, 200, { sessionId: runtimeData.sessionId, message: runtimeData.message });
+        } catch {
+          sendJson(res, 502, { error: "DSH 暂时无法生成回复，请稍后重试。" });
+        }
         return;
       }
 
@@ -285,14 +357,16 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       sendJson(res, 404, { error: "Not Found", path: pathname });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const status = msg.startsWith("UNAUTHORIZED")
+      const status = msg.startsWith("PAYLOAD_TOO_LARGE")
+        ? 413
+        : msg.startsWith("UNAUTHORIZED")
         ? 401
         : msg.startsWith("PERMISSION_DENIED")
         ? 403
         : msg.startsWith("NOT_FOUND")
         ? 404
         : 400;
-      sendJson(res, status, { error: msg });
+      sendJson(res, status, { error: status === 413 ? "请求内容超出限制。" : msg });
     }
   });
 }

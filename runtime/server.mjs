@@ -1,0 +1,254 @@
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client';
+
+const host = process.env.HOST || '0.0.0.0';
+const port = Number(process.env.PORT || 8090);
+const runtimeToken = process.env.MUSE_RUNTIME_TOKEN || '';
+const gatewayToken = process.env.MUSE_GATEWAY_TOKEN || '';
+const dshRoot = '/home/hatch/.dsh';
+const workDir = '/tmp/muse-runtime';
+const inFlight = new Set();
+const harnesses = new Map();
+const tenantSessions = new Map();
+
+if (!runtimeToken || !gatewayToken) throw new Error('Runtime credentials are not configured.');
+await mkdir(workDir, { recursive: true, mode: 0o700 });
+await mkdir('/tmp/dsh-cache', { recursive: true, mode: 0o700 });
+
+const safeId = /^[a-zA-Z0-9_-]{1,80}$/;
+const safeSessionId = /^[a-zA-Z0-9._-]{1,180}$/;
+
+function matchesToken(received, expected) {
+  const left = Buffer.from(received || '');
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+async function readJsonBody(req, maxBytes) {
+  const chunks = [];
+  let bytes = 0;
+  let tooLarge = false;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += buffer.length;
+    if (bytes > maxBytes) {
+      tooLarge = true;
+      chunks.length = 0;
+    } else if (!tooLarge) {
+      chunks.push(buffer);
+    }
+  }
+  if (tooLarge) throw Object.assign(new Error('Request body is too large.'), { status: 413 });
+  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+}
+
+function tenantKey(userId) {
+  return createHash('sha256').update(userId).digest('hex').slice(0, 32);
+}
+
+function createDshEnv(home) {
+  return {
+    PATH: '/app/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    HOME: home,
+    USERPROFILE: home,
+    DSH_HOME: home,
+    XDG_CONFIG_HOME: path.join(home, 'config'),
+    XDG_DATA_HOME: path.join(home, 'data'),
+    XDG_CACHE_HOME: '/tmp/dsh-cache',
+    TMPDIR: '/tmp',
+    TMP: '/tmp',
+    TEMP: '/tmp',
+    LANG: 'C.UTF-8',
+    LC_ALL: 'C.UTF-8',
+    MUSE_GATEWAY_TOKEN: gatewayToken,
+  };
+}
+
+function createSafetyPatch(pluginPath) {
+  const disabled = [
+    'tool-bash', 'tool-pwsh', 'tool-bash-persistent', 'tool-pwsh-persistent',
+    'tool-fs', 'tool-fs-search', 'tool-web', 'tool-subagent', 'tool-subagent-fork',
+    'tool-subagent-control', 'tool-subagent-list-agents', 'tool-workflow', 'tool-todo',
+    'tool-goal', 'tool-ralph', 'tool-plugin-manager',
+  ].map(id => `- id: ${id}\n  disabled: true`).join('\n');
+  const route = [
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      muse-model-gateway:',
+    '        displayName: "Muse DeepSeek gateway"',
+    '        apiKeyEnv: MUSE_GATEWAY_TOKEN',
+    '        api: openai-completions',
+    '        baseURL: "http://muse-model-gateway:8081"',
+    '        models:',
+    '          - id: deepseek-flash',
+    '            input: [text]',
+  ].join('\n');
+  const plugin = [
+    '- insert:',
+    '    - id: muse-persona',
+    `      name: ${JSON.stringify(pluginPath)}`,
+  ].join('\n');
+  return `${disabled}\n${route}\n${plugin}\n`;
+}
+
+const personaText = [
+  '你是 Muse，使用中文与用户自然交流，简洁、诚实、务实。',
+  '当前仅提供文本对话；你没有浏览器、文件、终端、连接器或任何外部操作工具。',
+  '不要声称已经搜索、购买、发送消息、修改文件、同步日历或执行其他现实动作。',
+  '涉及真实世界操作时，说明当前运行环境尚未接入该能力。',
+].join('\n');
+
+async function getTenantState(userId) {
+  const key = tenantKey(userId);
+  let state = tenantSessions.get(key);
+  if (state) return state;
+
+  const home = path.join(dshRoot, key);
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const pluginPath = path.join(home, 'muse-persona.mjs');
+  const pluginSource = [
+    "export const name = 'muse-persona';",
+    "export const inject = ['systemPrompt'];",
+    'export function apply(ctx) {',
+    `  ctx.systemPrompt.section({ name: 'muse:identity', order: 9000, text: ${JSON.stringify(personaText)}, interpolate: false });`,
+    '}',
+    '',
+  ].join('\n');
+  const patchPath = path.join(home, 'muse-runtime.cordis.yml');
+  await writeFile(pluginPath, pluginSource, { encoding: 'utf8', mode: 0o600 });
+  await writeFile(patchPath, createSafetyPatch('./muse-persona.mjs'), { encoding: 'utf8', mode: 0o600 });
+
+  let sessions = {};
+  try {
+    const parsed = JSON.parse(await readFile(path.join(home, 'muse-session-map.json'), 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      sessions = Object.fromEntries(Object.entries(parsed)
+        .filter(([id, session]) => safeId.test(id) && typeof session === 'string' && safeSessionId.test(session))
+        .slice(0, 100));
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw new Error('Unable to read the private DSH session index.');
+  }
+
+  const harness = new DeepSeekHarness({
+    dshBin: process.env.MUSE_DSH_BIN || undefined,
+    profile: 'sdk',
+    patches: [patchPath],
+    dshHome: home,
+    processCwd: workDir,
+    env: createDshEnv(home),
+    cwd: workDir,
+    provider: 'muse-model-gateway',
+    model: 'deepseek-flash',
+  });
+  state = { key, home, sessions, harness };
+  tenantSessions.set(key, state);
+  harnesses.set(key, harness);
+  return state;
+}
+
+async function saveSessionMap(state) {
+  const file = path.join(state.home, 'muse-session-map.json');
+  const temp = `${file}.${randomUUID()}.tmp`;
+  await writeFile(temp, JSON.stringify(state.sessions), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  await rename(temp, file);
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === 'GET' && req.url === '/health') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end('{"status":"ok","runtime":"dsh"}');
+    return;
+  }
+  if (req.method !== 'POST' || req.url !== '/run') {
+    res.writeHead(404).end();
+    return;
+  }
+  if (!matchesToken(req.headers.authorization?.replace(/^Bearer\s+/i, ''), runtimeToken)) {
+    res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' });
+    res.end('{"error":"Unauthorized"}');
+    return;
+  }
+
+  let disconnected = false;
+  try {
+    const body = await readJsonBody(req, 24 * 1024);
+    if (typeof body.userId !== 'string' || !safeId.test(body.userId)
+      || typeof body.conversationId !== 'string' || !safeId.test(body.conversationId)
+      || typeof body.message !== 'string' || !body.message.trim() || body.message.length > 12_000) {
+      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+      res.end('{"error":"Invalid chat request."}');
+      return;
+    }
+
+    const ownerKey = tenantKey(body.userId);
+    if (inFlight.has(ownerKey)) {
+      res.writeHead(409, { 'content-type': 'application/json; charset=utf-8' });
+      res.end('{"error":"A reply is already being generated for this account."}');
+      return;
+    }
+    inFlight.add(ownerKey);
+    try {
+      const state = await getTenantState(body.userId);
+      if (res.destroyed) {
+        tenantSessions.delete(ownerKey);
+        harnesses.delete(ownerKey);
+        await state.harness.close().catch(() => undefined);
+        return;
+      }
+      const sessionId = state.sessions[body.conversationId];
+      const stopIfDisconnected = () => {
+        if (res.writableEnded) return;
+        disconnected = true;
+        tenantSessions.delete(ownerKey);
+        harnesses.delete(ownerKey);
+        void state.harness.close().catch(() => undefined);
+      };
+      res.once('close', stopIfDisconnected);
+      try {
+        if (res.destroyed) throw new Error('Request disconnected.');
+        const result = await state.harness.run(body.message.trim(), sessionId ? { sessionId } : undefined);
+        if (res.destroyed) throw new Error('Request disconnected.');
+        if (typeof result.sessionId !== 'string' || !safeSessionId.test(result.sessionId)
+          || typeof result.finalResponse !== 'string' || !result.finalResponse.trim()) {
+          throw new Error('DSH did not return a complete assistant response.');
+        }
+        state.sessions[body.conversationId] = result.sessionId;
+        await saveSessionMap(state);
+        const payload = JSON.stringify({ sessionId: result.sessionId, message: result.finalResponse });
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(payload) });
+        res.end(payload);
+      } finally {
+        res.off('close', stopIfDisconnected);
+      }
+    } finally {
+      inFlight.delete(ownerKey);
+    }
+  } catch (error) {
+    if (res.destroyed || disconnected) return;
+    const status = Number(error?.status) === 413 ? 413 : 502;
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: status === 413 ? 'Chat request is too large.' : 'DSH could not complete this reply.' }));
+    process.stderr.write(status === 413 ? 'DSH request rejected: payload limit exceeded.\n' : 'DSH turn failed.\n');
+  }
+});
+
+server.headersTimeout = 10_000;
+server.requestTimeout = 30_000;
+server.keepAliveTimeout = 5_000;
+server.listen(port, host, () => {
+  process.stdout.write(`Muse DSH Runtime listening on ${host}:${port}.\n`);
+});
+
+async function closeRuntime() {
+  server.close();
+  await Promise.allSettled([...harnesses.values()].map(harness => harness.close()));
+  process.exit(0);
+}
+
+process.once('SIGTERM', closeRuntime);
+process.once('SIGINT', closeRuntime);

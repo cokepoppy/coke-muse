@@ -1,0 +1,9 @@
+FROM node:22-slim
+
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=8081
+WORKDIR /app
+COPY runtime/model-gateway.mjs ./model-gateway.mjs
+
+RUN useradd --no-create-home --uid 10001 --shell /usr/sbin/nologin gateway
+USER 10001:10001
+CMD ["node", "model-gateway.mjs"]

@@ -1588,6 +1588,7 @@ function renderActivityView() {
   const filters = [
     { id: 'all', label: '全部记录' },
     { id: 'sentinel', label: 'Sentinel 审批' },
+    { id: 'agent', label: '智能体对话' },
     { id: 'browser', label: '浏览器子智能体' },
     { id: 'workspace', label: '工作区写入' },
     { id: 'loop', label: '后台循环' }
@@ -1748,6 +1749,11 @@ function dispatchUserMessage(text) {
   appState.isTyping = true;
   renderApp();
 
+  if (liveBackendMode) {
+    void runLiveMuseTurn(chat, text);
+    return;
+  }
+
   // Route intelligent Muse response with authentic <message_break/> multi-bubble pacing
   setTimeout(() => {
     appState.isTyping = false;
@@ -1846,6 +1852,28 @@ function dispatchUserMessage(text) {
     }
     renderApp();
   }, 650);
+}
+
+async function runLiveMuseTurn(chat, text) {
+  try {
+    const result = await apiJson('/api/chat', {
+      method: 'POST',
+      body: JSON.stringify({ conversationId: chat.id, message: text }),
+    });
+    pushMuseBubbles(chat, [result.message]);
+  } catch (err) {
+    chat.messages.push({
+      id: 'm-error-' + Date.now(),
+      sender: 'muse',
+      type: 'text',
+      text: '这次回复没有完成：' + (err.message || 'DSH Runtime 暂时不可用。'),
+      time: nowTimeStr(),
+      reactions: [],
+    });
+  } finally {
+    appState.isTyping = false;
+    renderApp();
+  }
 }
 
 function pushMuseBubbles(chat, texts) {

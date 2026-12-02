@@ -13,7 +13,7 @@ Muse 的体验由个人助手关系、结构化内容和用户可见的权限边
 1. 以提供的 HTML 和 TypeScript 服务为视觉、交互及数据结构参考，保留五个主标签、主对话流、Spaces、Library、审批抽屉和活动记录。
 2. 默认在 Mac 本机使用；浏览器窗口宽度变化时自动切换桌面工作台与移动端 shell。断点使用 CSS 视口逻辑像素，不依赖设备像素比。
 3. Agent Runtime 使用 DSH，运行在 Mac 的 Docker Desktop Linux VM 中；不将 DSH 放进 Cube 微虚拟机，也不向模型开放 Mac 的 shell、文件系统或 Docker 控制接口。
-4. DeepSeek 凭据只从本机受保护文件读取。凭据不得写入源码、Git 历史、Compose 环境变量文件、工作区、模型上下文或日志。
+4. DeepSeek key 值只从本机受保护文件读取。key 值不得写入源码、Git 历史、Compose 环境变量文件、工作区、模型上下文或日志；本机 `.env` 只保存 key 文件路径及两个随机内部服务 token。
 5. 浏览器自动化、连接器、购买、隐私信息外发和分享发布作为独立功能逐项接入；在真正的策略服务接管之前，UI 演示不能宣称为真实执行能力。
 
 ## 采用的容器安全方案
@@ -37,6 +37,7 @@ Muse 的体验由个人助手关系、结构化内容和用户可见的权限边
 - 根文件系统只读。临时目录使用带 `noexec,nosuid,nodev` 的限额 tmpfs。持久数据只通过最小化、按用户隔离的工作区挂载提供给受信任 API 服务，不把宿主目录、密钥目录或运行时 socket 挂给 Agent。
 - 限制 CPU、内存、进程数和文件描述符；运行时容器不发布宿主端口。唯一面向本机浏览器的 Web/API 端口绑定到 `127.0.0.1`。
 - DSH 容器只连接内部 Compose 网络中的策略 API 和模型出口网关；不直接访问互联网。模型网关固定上游为 `api.deepseek.com`，只接受所需的模型 API 路径、方法和有界请求体，不实现通用 HTTP CONNECT、URL 抓取或 DNS 转发。
+- 当前实现把 Web/API、DSH Runtime Cell 和模型出口网关拆为独立容器。Runtime 镜像固定 DSH 依赖版本 `0.2.1-rc.5`；该版本只接通文本对话，不挂载用户工作区和 DeepSeek key。网关使用 Compose 本机文件 secret 只读挂载 key，服务进程不记录请求正文、上游响应正文或凭据。
 - 任何未来浏览器或连接器出网都必须单独经过域名、解析 IP、方法与路径策略；禁止回环、私网、链路本地和云元数据地址，避免 DNS 重绑定。页面只向 Agent 暴露精简的 Accessibility Tree，不执行页面提供的任意 JavaScript。
 
 ### Sentinel 和凭据
@@ -62,9 +63,9 @@ DeepSeek 官方文档当前列出的 OpenAI 格式 Base URL 为 `https://api.dee
 1. 调研与安全边界文档。
 2. 项目基础与本机启动结构。
 3. 根据视口自动切换桌面和移动端布局。
-4. 工作区与用户状态的安全持久化。
-5. Sentinel 审批、一次性授权和审计。
-6. DSH + DeepSeek 真实对话运行时。
+4. DSH + DeepSeek 真实文本对话运行时。
+5. 工作区与用户状态的安全持久化。
+6. Sentinel 审批、一次性授权和审计。
 7. Browser User 接管、Spaces、Library 和产物发布等独立能力。
 8. Mac 本机部署与仅转发用途的 VPS 隧道。
 
