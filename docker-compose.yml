@@ -1,0 +1,58 @@
+services:
+  muse-web:
+    build:
+      context: .
+      dockerfile: sandbox/Dockerfile
+    image: coke-muse-web:local
+    container_name: coke-muse-web
+    init: true
+    user: "10001:10001"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8080"
+      NODE_ENV: production
+    ports:
+      - "127.0.0.1:${MUSE_PORT:-8080}:8080"
+    volumes:
+      - muse-workspace:/app/workspace
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 2048
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - muse-private
+
+volumes:
+  muse-workspace:
+    name: coke-muse-workspace
+
+networks:
+  muse-private:
+    name: coke-muse-private
+    internal: true

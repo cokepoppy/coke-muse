@@ -6,4 +6,14 @@
 
 调研结论、实现边界和容器安全方案见 [`docs/muse-research.md`](docs/muse-research.md)。
 
+## 本机运行
+
+Docker Desktop 启动后，在项目根目录运行：
+
+```sh
+docker compose up --build -d
+```
+
+然后打开 <http://127.0.0.1:8080/>。Web/API 端口只发布到 Mac 本机回环地址；运行时使用非 root 用户、只读根文件系统、Docker 默认 seccomp、无新增 capabilities 和无特权提升。工作区保存在 Docker 命名卷 `coke-muse-workspace` 中，执行 `docker compose down` 不会删除该卷。
+
 本仓库不包含 `backup/` 原始材料、运行时工作区、API key 或其他本机凭据。
