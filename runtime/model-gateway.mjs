@@ -2,11 +2,14 @@ import { readFile } from 'node:fs/promises';
 import { timingSafeEqual } from 'node:crypto';
 import https from 'node:https';
 import http from 'node:http';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 
 const host = process.env.HOST || '0.0.0.0';
 const port = Number(process.env.PORT || 8081);
 const keyFile = process.env.DEEPSEEK_API_KEY_FILE || '/run/secrets/deepseek_api_key';
 const gatewayToken = process.env.MUSE_GATEWAY_TOKEN || '';
+const egressToken = process.env.MUSE_EGRESS_TOKEN || '';
+const egressProxyUrl = 'http://muse-egress-proxy:3129';
 const maxBodyBytes = 256 * 1024;
 
 let apiKey = '';
@@ -16,10 +19,14 @@ try {
   process.stderr.write('Model gateway cannot read the configured DeepSeek credential file.\n');
   process.exit(1);
 }
-if (!apiKey || apiKey.length > 512 || !gatewayToken) {
+if (!apiKey || apiKey.length > 512 || !gatewayToken || !egressToken) {
   process.stderr.write('Model gateway credentials are not configured.\n');
   process.exit(1);
 }
+const upstreamAgent = new HttpsProxyAgent(egressProxyUrl, {
+  headers: { 'proxy-authorization': `Bearer ${egressToken}` },
+  keepAlive: false,
+});
 
 function matchesToken(received) {
   const left = Buffer.from(received || '');
@@ -87,6 +94,7 @@ const server = http.createServer(async (req, res) => {
       path: pathname,
       method: req.method,
       servername: 'api.deepseek.com',
+      agent: upstreamAgent,
       headers: {
         host: 'api.deepseek.com',
         authorization: `Bearer ${apiKey}`,

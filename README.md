@@ -20,7 +20,7 @@ Docker Desktop 启动后，在项目根目录运行：
 docker compose up --build -d
 ```
 
-然后打开 <http://127.0.0.1:8080/>。Web/API 端口只发布到 Mac 本机回环地址。DSH Runtime Cell 与模型出口网关分别运行在加固容器中：Runtime 没有宿主目录、密钥文件、Docker socket 或直接互联网出口，通用终端、文件、网页和子 Agent 工具均关闭；出口网关只代理 DeepSeek 的 `/models` 与 `/chat/completions`，并在网关内读取 key。各容器使用非 root 用户、只读根文件系统、Docker 默认 seccomp、无新增 capabilities、无特权提升和资源限制。
+然后打开 <http://127.0.0.1:8080/>。Web/API 端口只发布到 Mac 本机回环地址。DSH Runtime Cell、模型出口网关和固定出口代理分别运行在加固容器中：Runtime 没有宿主目录、密钥文件、Docker socket 或直接互联网出口，通用终端、文件、网页和子 Agent 工具均关闭；模型网关只代理 DeepSeek 的 `/models` 与 `/chat/completions` 并读取 key；专用出口代理只允许模型网关隧道连接 `api.deepseek.com:443`。只有出口代理连接公网桥接网，各容器使用非 root 用户、只读根文件系统、Docker 默认 seccomp、无新增 capabilities、无特权提升和资源限制。
 
 应用工作区、按用户隔离的聊天与账户状态，以及 DSH 对话会话分别保存在命名卷 `coke-muse-workspace` 与 `coke-muse-dsh-state`；聊天历史有条数上限，工作区拒绝符号链接路径，执行 `docker compose down` 不会删除这些卷。
 

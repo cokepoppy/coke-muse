@@ -13,7 +13,7 @@ Muse 的体验由个人助手关系、结构化内容和用户可见的权限边
 1. 以提供的 HTML 和 TypeScript 服务为视觉、交互及数据结构参考，保留五个主标签、主对话流、Spaces、Library、审批抽屉和活动记录。
 2. 默认在 Mac 本机使用；浏览器窗口宽度变化时自动切换桌面工作台与移动端 shell。断点使用 CSS 视口逻辑像素，不依赖设备像素比。
 3. Agent Runtime 使用 DSH，运行在 Mac 的 Docker Desktop Linux VM 中；不将 DSH 放进 Cube 微虚拟机，也不向模型开放 Mac 的 shell、文件系统或 Docker 控制接口。
-4. DeepSeek key 值只从本机受保护文件读取。key 值不得写入源码、Git 历史、Compose 环境变量文件、工作区、模型上下文或日志；本机 `.env` 只保存 key 文件路径及两个随机内部服务 token。
+4. DeepSeek key 值只从本机受保护文件读取。key 值不得写入源码、Git 历史、Compose 环境变量文件、工作区、模型上下文或日志；本机 `.env` 只保存 key 文件路径及三个随机内部服务 token。
 5. 浏览器自动化、连接器、购买、隐私信息外发和分享发布作为独立功能逐项接入；在真正的策略服务接管之前，UI 演示不能宣称为真实执行能力。
 
 ## 采用的容器安全方案
@@ -26,7 +26,8 @@ Muse 的体验由个人助手关系、结构化内容和用户可见的权限边
 | --- | --- | --- |
 | Mac 本机策略/API 服务 | 会话、租户工作区、Sentinel 裁决、审计及模型网关配置 | 本机用户数据；DeepSeek key 只由专用网关读取 |
 | DSH Runtime Cell | 推理编排及本次任务获准的工具调用 | 当前任务上下文；不直接挂载宿主机文件系统或凭据目录 |
-| 模型出口网关 | 只向固定 DeepSeek HTTPS 主机转发受限模型请求并在出口附加 key | DeepSeek key；不提供任意 URL 代理能力 |
+| 模型出口网关 | 限制模型方法、路径、模型名、请求体和 token 上限，并在出口附加 key | DeepSeek key；只在内部网络接收 Runtime 请求 |
+| 固定出口代理 | 只允许有独立随机 token 的模型网关通过 HTTPS CONNECT 到固定 DeepSeek 主机和 443 端口 | 不接触 key、请求正文或 TLS 明文 |
 | 浏览器执行单元 | 后续接入的 Chromium 与用户接管 | 单任务浏览器会话；页面内容始终视为不可信输入 |
 | VPS | SSH 反向隧道的转发端 | 不运行应用、数据库、DSH 或工作区 |
 
@@ -36,8 +37,8 @@ Muse 的体验由个人助手关系、结构化内容和用户可见的权限边
 - 保持 Docker Engine 的默认 seccomp 配置；除非先从默认配置派生并验证完整策略，否则不得用 `defaultAction: SCMP_ACT_ALLOW` 的自定义配置覆盖它。容器不增加 capabilities；运行 DSH 时也不向 Agent 加载 Bash、通用文件系统或任意联网插件。
 - 根文件系统只读。临时目录使用带 `noexec,nosuid,nodev` 的限额 tmpfs。持久数据只通过最小化、按用户隔离的工作区挂载提供给受信任 API 服务，不把宿主目录、密钥目录或运行时 socket 挂给 Agent。
 - 限制 CPU、内存、进程数和文件描述符；运行时容器不发布宿主端口。唯一面向本机浏览器的 Web/API 端口绑定到 `127.0.0.1`。
-- DSH 容器只连接内部 Compose 网络中的策略 API 和模型出口网关；不直接访问互联网。模型网关固定上游为 `api.deepseek.com`，只接受所需的模型 API 路径、方法和有界请求体，不实现通用 HTTP CONNECT、URL 抓取或 DNS 转发。
-- 当前实现把 Web/API、DSH Runtime Cell 和模型出口网关拆为独立容器。Runtime 镜像固定 DSH 依赖版本 `0.2.2-rc.5`；该版本只接通文本对话，不挂载用户工作区和 DeepSeek key。网关使用 Compose 本机文件 secret 只读挂载 key，服务进程不记录请求正文、上游响应正文或凭据。
+- DSH Runtime Cell 只连接内部 Compose 网络中的策略 API 和模型出口网关；不直接访问互联网，也不能连接出口代理。模型网关固定上游为 `api.deepseek.com`，只接受指定模型 API 路径、方法和有界请求体，再经内部受认证代理建立 TLS 隧道。代理只接受 `api.deepseek.com:443`，DNS 解析后拒绝非公网 IPv4 地址；出口代理容器是唯一连接公网桥接网络的服务。
+- 当前实现把 Web/API、DSH Runtime Cell、模型出口网关和固定出口代理拆为独立容器。Runtime 镜像固定 DSH 依赖版本 `0.2.2-rc.5`；该版本只接通文本对话，不挂载用户工作区和 DeepSeek key。只有模型网关使用 Compose 本机文件 secret 只读挂载 key；出口代理没有 API key，服务日志也不记录请求正文、上游响应正文或凭据。
 - 任何未来浏览器或连接器出网都必须单独经过域名、解析 IP、方法与路径策略；禁止回环、私网、链路本地和云元数据地址，避免 DNS 重绑定。页面只向 Agent 暴露精简的 Accessibility Tree，不执行页面提供的任意 JavaScript。
 
 ### 持久化数据边界

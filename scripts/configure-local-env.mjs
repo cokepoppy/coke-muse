@@ -20,6 +20,7 @@ const body = [
   `DEEPSEEK_KEY_FILE=${JSON.stringify(absoluteKeyPath)}`,
   `MUSE_RUNTIME_TOKEN=${randomBytes(32).toString('hex')}`,
   `MUSE_GATEWAY_TOKEN=${randomBytes(32).toString('hex')}`,
+  `MUSE_EGRESS_TOKEN=${randomBytes(32).toString('hex')}`,
   '',
 ].join('\n');
 

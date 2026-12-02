@@ -118,6 +118,7 @@ services:
       PORT: "8081"
       DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
       MUSE_GATEWAY_TOKEN: ${MUSE_GATEWAY_TOKEN:?Set MUSE_GATEWAY_TOKEN in the local .env file}
+      MUSE_EGRESS_TOKEN: ${MUSE_EGRESS_TOKEN:?Set MUSE_EGRESS_TOKEN in the local .env file}
     secrets:
       - deepseek_api_key
     read_only: true
@@ -152,6 +153,55 @@ services:
         max-file: "3"
     networks:
       - muse-model-private
+      - muse-egress-private
+    depends_on:
+      muse-egress-proxy:
+        condition: service_healthy
+
+  muse-egress-proxy:
+    build:
+      context: .
+      dockerfile: runtime/Dockerfile.egress
+    image: coke-muse-egress-proxy:local
+    container_name: coke-muse-egress-proxy
+    init: true
+    user: "10001:10001"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3129"
+      MUSE_EGRESS_TOKEN: ${MUSE_EGRESS_TOKEN:?Set MUSE_EGRESS_TOKEN in the local .env file}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 48
+    mem_limit: 128m
+    cpus: 0.25
+    ulimits:
+      nofile:
+        soft: 256
+        hard: 512
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3129/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - muse-egress-private
       - muse-model-egress
 
 volumes:
@@ -171,6 +221,9 @@ networks:
   muse-model-private:
     name: coke-muse-model-private
     internal: true
+  muse-egress-private:
+    name: coke-muse-egress-private
+    internal: true
   muse-model-egress:
     name: coke-muse-model-egress
-    internal: true
+    driver: bridge
