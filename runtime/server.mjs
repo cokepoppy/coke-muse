@@ -67,6 +67,7 @@ function createDshEnv(home) {
     TMPDIR: '/tmp',
     TMP: '/tmp',
     TEMP: '/tmp',
+    NARB_DISABLE_NATIVE_CACHE: '1',
     LANG: 'C.UTF-8',
     LC_ALL: 'C.UTF-8',
     MUSE_GATEWAY_TOKEN: gatewayToken,
