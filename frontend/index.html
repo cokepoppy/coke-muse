@@ -127,6 +127,52 @@
 
   .hidden { display: none !important; }
 
+  .muse-login-overlay, .muse-auth-boot {
+    position: fixed; inset: 0; z-index: 80; display: grid; place-items: center;
+    padding: 24px; background:
+      radial-gradient(ellipse at 16% 12%, rgba(196, 219, 205, .66), transparent 38%),
+      radial-gradient(ellipse at 88% 82%, rgba(230, 218, 194, .62), transparent 40%),
+      #f5f4ef;
+  }
+  .muse-login-card {
+    width: min(100%, 438px); padding: 38px; border: 1px solid rgba(230, 226, 215, .95);
+    border-radius: 28px; background: rgba(255, 255, 255, .94);
+    box-shadow: 0 28px 80px rgba(39, 48, 39, .12), 0 3px 12px rgba(39, 48, 39, .05);
+    backdrop-filter: blur(14px);
+  }
+  .muse-login-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 30px; }
+  .muse-login-avatar { width: 48px; height: 48px; flex: 0 0 auto; border: 1px solid #e6d5a8; border-radius: 16px; object-fit: cover; }
+  .muse-login-brand-name { color: #243b31; font-size: 14px; font-weight: 750; letter-spacing: .13em; }
+  .muse-login-brand-caption { margin-top: 3px; color: #8b9188; font-size: 10px; font-weight: 650; letter-spacing: .16em; }
+  .muse-login-title { margin: 0; color: #1f3028; font-size: 27px; font-weight: 700; letter-spacing: -.035em; }
+  .muse-login-subtitle { margin: 8px 0 26px; color: #737c73; font-size: 13px; line-height: 1.65; }
+  .muse-login-form { display: grid; gap: 17px; }
+  .muse-login-label { display: block; margin: 0 0 7px; color: #4c5a50; font-size: 12px; font-weight: 650; }
+  .muse-login-input {
+    display: block; width: 100%; height: 49px; padding: 0 14px; border: 1px solid #e3e7df;
+    border-radius: 13px; outline: none; background: #fbfcfa; color: #25362d; font: inherit; font-size: 14px;
+    transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
+  }
+  .muse-login-input:focus { border-color: #779a84; background: #fff; box-shadow: 0 0 0 4px rgba(119, 154, 132, .14); }
+  .muse-login-submit {
+    width: 100%; height: 49px; margin-top: 3px; border: 0; border-radius: 13px;
+    background: #294b3b; color: white; cursor: pointer; font: inherit; font-size: 14px; font-weight: 700;
+    box-shadow: 0 8px 18px rgba(41, 75, 59, .18); transition: transform .15s ease, background .15s ease, opacity .15s ease;
+  }
+  .muse-login-submit:hover { background: #356148; transform: translateY(-1px); }
+  .muse-login-submit:disabled { cursor: wait; opacity: .68; transform: none; }
+  .muse-login-error { padding: 11px 13px; border: 1px solid #f1cbc5; border-radius: 12px; background: #fff7f5; color: #a33f32; font-size: 12px; line-height: 1.5; }
+  .muse-login-footer { margin: 23px 0 0; padding-top: 17px; border-top: 1px solid #edf0ea; color: #858c83; font-size: 11px; line-height: 1.6; text-align: center; }
+  .muse-auth-boot { z-index: 90; background: #f5f4ef; }
+  .muse-auth-boot-card { display: flex; align-items: center; gap: 12px; color: #536258; font-size: 13px; }
+  .muse-auth-spinner { width: 19px; height: 19px; border: 2px solid #dce5dc; border-top-color: #426a52; border-radius: 50%; animation: museSpin .8s linear infinite; }
+  @keyframes museSpin { to { transform: rotate(360deg); } }
+  @media (max-width: 520px) {
+    .muse-login-overlay { padding: 14px; }
+    .muse-login-card { padding: 27px 23px; border-radius: 23px; }
+    .muse-login-title { font-size: 24px; }
+  }
+
   /* Use the phone shell as a real full-screen layout on narrow viewports. */
   @media (max-width: 767px) {
     html, body.h-screen {
@@ -160,47 +206,39 @@
 </style>
 </head>
 <body class="h-screen flex flex-col overflow-hidden bg-[#FBF9F5]">
-  <!-- MULTI-TENANT LOGIN SCREEN (2 DEMO ACCOUNTS) -->
-  <div id="login-screen" class="hidden fixed inset-0 z-[70] muse-paper-bg flex items-center justify-center p-4">
-    <div class="w-full max-w-md bg-white rounded-3xl border border-gray-200/90 shadow-xl p-6 sm:p-7 space-y-5">
-      <div class="flex flex-col items-center text-center">
-        <img id="login-avatar" src="" alt="Muse" class="w-16 h-16 rounded-full object-cover border-2 border-amber-200 shadow-sm mb-3">
-        <h1 class="text-xl font-bold text-gray-900">登录 Meta Muse 云端沙箱</h1>
-        <p class="text-xs text-gray-500 mt-1">每个账号独占隔离工作区、记忆文件与 Sentinel 安全域</p>
-      </div>
-      <div id="login-error" class="hidden p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium"></div>
-      <div class="space-y-3">
+  <div id="login-screen" class="hidden muse-login-overlay" aria-hidden="true">
+    <section class="muse-login-card" role="dialog" aria-modal="true" aria-labelledby="login-title">
+      <div class="muse-login-brand">
+        <img id="login-avatar" src="" alt="" class="muse-login-avatar">
         <div>
-          <label class="block text-xs font-semibold text-gray-700 mb-1" for="login-email">测试账号邮箱</label>
-          <input id="login-email" data-testid="login-email" type="email" placeholder="alex@muse.demo" class="w-full px-3.5 py-2.5 rounded-xl bg-[#FBF9F5] border border-gray-200 text-sm focus:outline-none focus:border-blue-500">
+          <div class="muse-login-brand-name">META MUSE</div>
+          <div class="muse-login-brand-caption">YOUR PRIVATE WORKSPACE</div>
+        </div>
+      </div>
+      <h1 id="login-title" class="muse-login-title">登录你的 Muse</h1>
+      <p class="muse-login-subtitle">欢迎回来。登录后继续使用你的专属工作区。</p>
+      <div id="login-error" class="hidden muse-login-error" role="alert" aria-live="polite"></div>
+      <form id="muse-login-form" class="muse-login-form" autocomplete="on">
+        <div>
+          <label class="muse-login-label" for="login-username">用户名</label>
+          <input id="login-username" name="username" data-testid="login-username" class="muse-login-input" type="text" placeholder="输入用户名" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="80" required>
         </div>
         <div>
-          <label class="block text-xs font-semibold text-gray-700 mb-1" for="login-password">密码</label>
-          <input id="login-password" data-testid="login-password" type="password" placeholder="输入密码" onkeydown="if(event.key==='Enter'){submitLogin();}" class="w-full px-3.5 py-2.5 rounded-xl bg-[#FBF9F5] border border-gray-200 text-sm focus:outline-none focus:border-blue-500">
+          <label class="muse-login-label" for="login-password">密码</label>
+          <input id="login-password" name="password" data-testid="login-password" class="muse-login-input" type="password" placeholder="输入密码" autocomplete="current-password" maxlength="1024" required>
         </div>
-        <button id="btn-login-submit" data-testid="login-submit" onclick="submitLogin()" class="w-full py-2.5 rounded-xl bg-gray-900 hover:bg-blue-600 text-white text-sm font-semibold transition">登录进入专属沙箱</button>
-      </div>
-      <div class="pt-3 border-t border-gray-100 space-y-2">
-        <div class="text-[11px] font-semibold text-gray-400">内置测试账号（点击一键填入）</div>
-        <div class="grid grid-cols-2 gap-2">
-          <button data-testid="fill-alex" onclick="fillDemoAccount('alex@muse.demo','MuseDemo2026!')" class="p-2.5 rounded-xl bg-[#FBF9F5] hover:bg-blue-50 border border-gray-200 text-left transition">
-            <div class="text-xs font-bold text-gray-900">Alex Lin</div>
-            <div class="text-[10.5px] text-gray-500 mono truncate">alex@muse.demo</div>
-            <div class="text-[10px] text-blue-700 mt-0.5">Free · 助手 Muse</div>
-          </button>
-          <button data-testid="fill-sarah" onclick="fillDemoAccount('sarah@muse.demo','MusePower2026!')" class="p-2.5 rounded-xl bg-[#FBF9F5] hover:bg-blue-50 border border-gray-200 text-left transition">
-            <div class="text-xs font-bold text-gray-900">Sarah Chen</div>
-            <div class="text-[10.5px] text-gray-500 mono truncate">sarah@muse.demo</div>
-            <div class="text-[10px] text-emerald-700 mt-0.5">Power · 助手 Nova</div>
-          </button>
-        </div>
-      </div>
-    </div>
+        <button id="btn-login-submit" data-testid="login-submit" class="muse-login-submit" type="submit">登录</button>
+      </form>
+      <p class="muse-login-footer">登录状态由 Muse 服务管理。密码只用于验证，不会返回到浏览器。</p>
+    </section>
+  </div>
+  <div id="auth-boot-screen" class="muse-auth-boot" role="status" aria-live="polite">
+    <div class="muse-auth-boot-card"><span class="muse-auth-spinner" aria-hidden="true"></span><span>正在安全连接 Muse…</span></div>
   </div>
 
 
   <!-- TOP GLOBAL CHROME: VIEWPORT SWITCHER + HATCH VM STATUS -->
-  <header id="global-topbar" class="h-[52px] flex-shrink-0 bg-white border-b border-gray-200 px-3 sm:px-5 flex items-center justify-between gap-2 z-30">
+  <header id="global-topbar" inert class="h-[52px] flex-shrink-0 bg-white border-b border-gray-200 px-3 sm:px-5 flex items-center justify-between gap-2 z-30">
     <div class="flex items-center gap-2.5 min-w-0">
       <button id="btn-toggle-sidebar" onclick="toggleMobileSidebar()" class="lg:hidden p-1.5 rounded-lg hover:bg-gray-100 text-gray-600" title="切换侧边栏">
         <i data-lucide="panel-left" class="w-5 h-5"></i>
@@ -250,7 +288,7 @@
   </header>
 
   <!-- MAIN APPLICATION ROOT (SWITCHES BETWEEN DESKTOP WORKBENCH & MOBILE SHELL) -->
-  <div id="app-root" class="flex-1 overflow-hidden relative"></div>
+  <div id="app-root" inert class="flex-1 overflow-hidden relative"></div>
 
   <!-- SENTINEL OUT-OF-BAND APPROVAL MODAL (PHYSICALLY DECOUPLED FROM CHAT) -->
   <div id="sentinel-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -2923,32 +2961,39 @@ async function apiJson(url, opts = {}) {
     ...opts,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  if (!res.ok) {
+    if (res.status === 401 && url !== '/api/auth/login') showLoginScreen('登录状态已过期，请重新登录。');
+    throw new Error(data.error || ('HTTP ' + res.status));
+  }
   return data;
-}
-
-function fillDemoAccount(email, password) {
-  const e = document.getElementById('login-email');
-  const p = document.getElementById('login-password');
-  if (e) e.value = email;
-  if (p) p.value = password;
 }
 
 function showLoginScreen(errMsg) {
   const scr = document.getElementById('login-screen');
   const av = document.getElementById('login-avatar');
   if (av) av.src = AVATAR_SRC;
-  if (scr) scr.classList.remove('hidden');
+  if (scr) {
+    scr.classList.remove('hidden');
+    scr.setAttribute('aria-hidden', 'false');
+  }
+  document.getElementById('global-topbar')?.setAttribute('inert', '');
+  document.getElementById('app-root')?.setAttribute('inert', '');
   const errEl = document.getElementById('login-error');
   if (errEl) {
     if (errMsg) { errEl.textContent = errMsg; errEl.classList.remove('hidden'); }
     else { errEl.classList.add('hidden'); }
   }
+  window.setTimeout(() => document.getElementById('login-username')?.focus(), 0);
 }
 
 function hideLoginScreen() {
   const scr = document.getElementById('login-screen');
-  if (scr) scr.classList.add('hidden');
+  if (scr) {
+    scr.classList.add('hidden');
+    scr.setAttribute('aria-hidden', 'true');
+  }
+  document.getElementById('global-topbar')?.removeAttribute('inert');
+  document.getElementById('app-root')?.removeAttribute('inert');
 }
 
 function mapSpaceRecord(record) {
@@ -3101,26 +3146,35 @@ function hydrateFromBackend(payload) {
 }
 
 async function submitLogin() {
-  const email = (document.getElementById('login-email')?.value || '').trim();
+  const username = (document.getElementById('login-username')?.value || '').trim();
   const password = document.getElementById('login-password')?.value || '';
+  const button = document.getElementById('btn-login-submit');
+  if (button) { button.disabled = true; button.textContent = '正在验证…'; }
   try {
-    const data = await apiJson('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
+    const data = await apiJson('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
     liveBackendMode = true;
     appState.activeView = 'chat';
     appState.activeChatId = 'main';
     hydrateFromBackend(data);
     showToast('欢迎回来，' + data.user.displayName);
   } catch (err) {
+    const passwordInput = document.getElementById('login-password');
+    if (passwordInput) passwordInput.value = '';
     showLoginScreen(err.message || '登录失败');
+  } finally {
+    if (button) { button.disabled = false; button.textContent = '登录'; }
   }
 }
+
+document.getElementById('muse-login-form')?.addEventListener('submit', (event) => {
+  event.preventDefault();
+  void submitLogin();
+});
 
 async function logoutUser() {
   try { await apiJson('/api/auth/logout', { method: 'POST' }); } catch (e) {}
   currentUser = null;
-  const e = document.getElementById('login-email');
   const p = document.getElementById('login-password');
-  if (e) e.value = '';
   if (p) p.value = '';
   showLoginScreen('');
 }
@@ -3241,15 +3295,25 @@ dispatchUserMessage = function(text) {
 };
 
 window.addEventListener('DOMContentLoaded', async () => {
+  const bootScreen = document.getElementById('auth-boot-screen');
   try {
-    const health = await fetch(musePath('/api/health'));
-    if (health.ok) {
-      liveBackendMode = true;
-      const me = await fetch(musePath('/api/auth/me'), { credentials: 'same-origin' });
-      if (me.ok) { hydrateFromBackend(await me.json()); }
-      else { showLoginScreen(''); }
+    const health = await fetch(musePath('/api/health'), { credentials: 'same-origin', cache: 'no-store' });
+    if (!health.ok) throw new Error('Muse 服务暂不可用。');
+    liveBackendMode = true;
+    const me = await fetch(musePath('/api/auth/me'), { credentials: 'same-origin', cache: 'no-store' });
+    if (me.ok) {
+      hydrateFromBackend(await me.json());
+    } else if (me.status === 401) {
+      showLoginScreen('');
+    } else {
+      showLoginScreen('暂时无法确认登录状态，请稍后刷新。');
     }
-  } catch (e) {}
+  } catch (e) {
+    liveBackendMode = false;
+    showLoginScreen('无法连接 Muse 服务，请检查 Mac 服务后刷新页面。');
+  } finally {
+    bootScreen?.classList.add('hidden');
+  }
 });
 
 </script>

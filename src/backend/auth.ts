@@ -50,6 +50,77 @@ export const DEMO_ACCOUNTS: DemoAccount[] = [
   },
 ];
 
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const MAX_SESSIONS = 128;
+const LOGIN_FAILURE_LIMIT = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_LOGIN_TRACKERS = 4096;
+const SCRYPT_N = 32_768;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_KEY_BYTES = 64;
+const SCRYPT_MAXMEM = 64 * 1024 * 1024;
+
+interface ServiceLoginConfig {
+  username: string;
+  normalizedUsername: string;
+  passwordHash: string;
+}
+
+interface LoginSession {
+  accountId: string;
+  user: PublicUserProfile;
+  expiresAt: number;
+}
+
+interface LoginFailures {
+  windowStartedAt: number;
+  count: number;
+  blockedUntil: number;
+}
+
+function parsePasswordHash(encoded: string): { salt: Buffer; expected: Buffer } | null {
+  const parts = encoded.split(".");
+  if (parts.length !== 3 || parts[0] !== "scrypt-v1"
+    || !/^[A-Za-z0-9_-]+$/.test(parts[1]) || !/^[A-Za-z0-9_-]+$/.test(parts[2])) return null;
+  try {
+    const salt = Buffer.from(parts[1], "base64url");
+    const expected = Buffer.from(parts[2], "base64url");
+    if (salt.length !== 16 || expected.length !== SCRYPT_KEY_BYTES
+      || salt.toString("base64url") !== parts[1] || expected.toString("base64url") !== parts[2]) return null;
+    return { salt, expected };
+  } catch {
+    return null;
+  }
+}
+
+function verifyPassword(password: string, encoded: string): boolean {
+  const parsed = parsePasswordHash(encoded);
+  if (!parsed || Buffer.byteLength(password, "utf8") < 1 || Buffer.byteLength(password, "utf8") > 1024) return false;
+  const actual = crypto.scryptSync(password, parsed.salt, SCRYPT_KEY_BYTES, {
+    N: SCRYPT_N,
+    r: SCRYPT_R,
+    p: SCRYPT_P,
+    maxmem: SCRYPT_MAXMEM,
+  });
+  return crypto.timingSafeEqual(actual, parsed.expected);
+}
+
+function readServiceLoginConfig(): ServiceLoginConfig | null {
+  const username = (process.env.MUSE_AUTH_USERNAME ?? "").trim();
+  const passwordHash = (process.env.MUSE_AUTH_PASSWORD_HASH ?? "").trim();
+  if (!username && !passwordHash) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("MUSE_AUTH_USERNAME and MUSE_AUTH_PASSWORD_HASH are required in production.");
+    }
+    return null;
+  }
+  if (!username || username.length > 80 || !parsePasswordHash(passwordHash)) {
+    throw new Error("Muse login configuration is incomplete or invalid.");
+  }
+  return { username, normalizedUsername: username.toLowerCase(), passwordHash };
+}
+
 export interface UserSandboxContext {
   user: PublicUserProfile;
   store: HatchStateStore;
@@ -64,7 +135,9 @@ export interface UserSandboxContext {
  */
 export class AuthAndTenantManager {
   private readonly rootWorkspaceDir: string;
-  private readonly sessions = new Map<string, string>(); // token -> userId
+  private readonly serviceLogin = readServiceLoginConfig();
+  private readonly sessions = new Map<string, LoginSession>();
+  private readonly failedLogins = new Map<string, LoginFailures>();
   private readonly sandboxes = new Map<string, UserSandboxContext>();
 
   constructor(rootWorkspaceDir?: string) {
@@ -89,36 +162,116 @@ export class AuthAndTenantManager {
     };
   }
 
-  public login(email: string, password: string): { token: string; user: PublicUserProfile } {
-    const normalized = email.trim().toLowerCase();
-    const acc = DEMO_ACCOUNTS.find((a) => a.email.toLowerCase() === normalized && a.password === password);
-    if (!acc) {
-      throw new Error("UNAUTHORIZED: 邮箱或密码错误，请使用内置测试账号登录。");
+  public login(username: string, password: string, sourceAddress = "unknown"): { token: string; user: PublicUserProfile } {
+    const source = sourceAddress.slice(0, 128) || "unknown";
+    const now = Date.now();
+    this.pruneExpiredSessions(now);
+    this.assertLoginAllowed(source, now);
+
+    let acc: DemoAccount | undefined;
+    let user: PublicUserProfile | undefined;
+    if (this.serviceLogin) {
+      const normalized = username.trim().toLowerCase();
+      const usernameMatches = normalized === this.serviceLogin.normalizedUsername;
+      const passwordMatches = verifyPassword(password, this.serviceLogin.passwordHash);
+      if (usernameMatches && passwordMatches) {
+        acc = DEMO_ACCOUNTS.find((candidate) => candidate.userId === "alex") ?? DEMO_ACCOUNTS[0];
+        user = {
+          userId: "muse",
+          email: this.serviceLogin.username,
+          displayName: "Muse",
+          plan: "个人工作区",
+          weeklyTokensUsed: acc.weeklyTokensUsed,
+          weeklyTokensCap: acc.weeklyTokensCap,
+        };
+      }
+    } else {
+      const normalized = username.trim().toLowerCase();
+      acc = DEMO_ACCOUNTS.find((candidate) => candidate.email.toLowerCase() === normalized && candidate.password === password);
+      if (acc) user = this.toPublicUser(acc);
     }
-    const token = crypto.randomBytes(24).toString("hex");
-    this.sessions.set(token, acc.userId);
+
+    if (!acc || !user) {
+      this.recordLoginFailure(source, now);
+      throw new Error("UNAUTHORIZED: 用户名或密码不正确。");
+    }
+    this.failedLogins.delete(source);
+    if (this.sessions.size >= MAX_SESSIONS) {
+      throw new Error("SERVICE_UNAVAILABLE: 当前登录会话数量已满，请稍后再试。");
+    }
+    const token = crypto.randomBytes(32).toString("base64url");
+    this.sessions.set(token, { accountId: acc.userId, user, expiresAt: now + SESSION_TTL_MS });
     const ctx = this.getOrCreateSandbox(acc);
-    ctx.store.logActivity("workspace", "Auth Gateway", `账号 ${acc.email} 登录并挂载独立云沙箱`, "LOGIN");
-    return { token, user: this.toPublicUser(acc) };
+    ctx.store.logActivity("workspace", "Auth Gateway", `账号 ${user.email} 登录并挂载独立云沙箱`, "LOGIN");
+    return { token, user };
   }
 
   public async logout(token: string | null): Promise<void> {
     if (token) {
-      const userId = this.sessions.get(token);
+      const session = this.sessions.get(token);
       this.sessions.delete(token);
-      if (userId && ![...this.sessions.values()].includes(userId)) {
-        await this.sandboxes.get(userId)?.browser.close().catch(() => undefined);
+      if (session && ![...this.sessions.values()].some((candidate) => candidate.accountId === session.accountId)) {
+        await this.sandboxes.get(session.accountId)?.browser.close().catch(() => undefined);
       }
     }
   }
 
   public authenticate(token: string | null): UserSandboxContext | null {
     if (!token) return null;
-    const userId = this.sessions.get(token);
-    if (!userId) return null;
-    const acc = DEMO_ACCOUNTS.find((a) => a.userId === userId);
+    const session = this.sessions.get(token);
+    if (!session) return null;
+    if (session.expiresAt <= Date.now()) {
+      this.sessions.delete(token);
+      if (![...this.sessions.values()].some((candidate) => candidate.accountId === session.accountId)) {
+        void this.sandboxes.get(session.accountId)?.browser.close().catch(() => undefined);
+      }
+      return null;
+    }
+    const acc = DEMO_ACCOUNTS.find((a) => a.userId === session.accountId);
     if (!acc) return null;
-    return this.getOrCreateSandbox(acc);
+    return { ...this.getOrCreateSandbox(acc), user: session.user };
+  }
+
+  private pruneExpiredSessions(now: number): void {
+    const expiredAccounts = new Set<string>();
+    for (const [token, session] of this.sessions) {
+      if (session.expiresAt <= now) {
+        this.sessions.delete(token);
+        expiredAccounts.add(session.accountId);
+      }
+    }
+    for (const accountId of expiredAccounts) {
+      if (![...this.sessions.values()].some((session) => session.accountId === accountId)) {
+        void this.sandboxes.get(accountId)?.browser.close().catch(() => undefined);
+      }
+    }
+    for (const [source, attempts] of this.failedLogins) {
+      if (attempts.blockedUntil <= now && now - attempts.windowStartedAt >= LOGIN_WINDOW_MS) {
+        this.failedLogins.delete(source);
+      }
+    }
+  }
+
+  private assertLoginAllowed(source: string, now: number): void {
+    const attempts = this.failedLogins.get(source);
+    if (attempts && attempts.blockedUntil > now) {
+      const retrySeconds = Math.max(1, Math.ceil((attempts.blockedUntil - now) / 1000));
+      throw new Error(`RATE_LIMITED: 登录尝试过多，请在 ${retrySeconds} 秒后重试。`);
+    }
+  }
+
+  private recordLoginFailure(source: string, now: number): void {
+    let attempts = this.failedLogins.get(source);
+    if (!attempts || now - attempts.windowStartedAt >= LOGIN_WINDOW_MS) {
+      attempts = { windowStartedAt: now, count: 0, blockedUntil: 0 };
+    }
+    attempts.count += 1;
+    if (attempts.count >= LOGIN_FAILURE_LIMIT) attempts.blockedUntil = now + LOGIN_WINDOW_MS;
+    if (!this.failedLogins.has(source) && this.failedLogins.size >= MAX_LOGIN_TRACKERS) {
+      const oldestSource = this.failedLogins.keys().next().value;
+      if (oldestSource) this.failedLogins.delete(oldestSource);
+    }
+    this.failedLogins.set(source, attempts);
   }
 
   public findPublishedArtifact(shareUuid: string): PublishedArtifact | null {

@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import { isIP } from "node:net";
 import path from "node:path";
-import { AuthAndTenantManager, DEMO_ACCOUNTS } from "./auth.js";
+import { AuthAndTenantManager } from "./auth.js";
 import { fingerprintArtifact } from "./sentinelGateway.js";
 import { HatchStateStore } from "./store.js";
 import type { BrowserAction, GrantScope, LibraryArtifactRecord, PublishedArtifact, SpaceRecord } from "./types.js";
@@ -122,20 +123,53 @@ async function readJsonBody<T>(req: http.IncomingMessage, maxBytes = 1024 * 1024
 }
 
 function extractToken(req: http.IncomingMessage): string | null {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    return authHeader.slice(7).trim();
-  }
   const cookieHeader = req.headers.cookie;
   if (cookieHeader) {
     for (const part of cookieHeader.split(";")) {
-      const [k, v] = part.trim().split("=");
-      if (k === "muse_session" && v) {
-        return decodeURIComponent(v);
+      const separator = part.indexOf("=");
+      if (separator < 0 || part.slice(0, separator).trim() !== "muse_session") continue;
+      const value = part.slice(separator + 1).trim();
+      if (value) {
+        try { return decodeURIComponent(value); } catch { return null; }
       }
     }
   }
   return null;
+}
+
+function requestIsSameOrigin(req: http.IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  const fetchSite = req.headers["sec-fetch-site"];
+  if (!origin) return fetchSite !== "cross-site";
+
+  const forwardedHost = req.headers["x-forwarded-host"];
+  const rawHost = typeof forwardedHost === "string" ? forwardedHost : req.headers.host ?? "";
+  const expectedHost = rawHost.split(",")[0].trim().toLowerCase();
+  const forwardedProto = req.headers["x-forwarded-proto"];
+  const expectedProto = typeof forwardedProto === "string"
+    ? forwardedProto.split(",")[0].trim().toLowerCase()
+    : (req.socket as { encrypted?: boolean }).encrypted ? "https" : "http";
+  try {
+    const parsedOrigin = new URL(origin);
+    return parsedOrigin.host.toLowerCase() === expectedHost
+      && parsedOrigin.protocol === `${expectedProto}:`;
+  } catch {
+    return false;
+  }
+}
+
+function clientAddress(req: http.IncomingMessage): string {
+  const forwardedAddress = req.headers["x-real-ip"];
+  if (typeof forwardedAddress === "string" && isIP(forwardedAddress.trim())) return forwardedAddress.trim();
+  return req.socket.remoteAddress ?? "unknown";
+}
+
+function sessionCookie(req: http.IncomingMessage, token: string, maxAge: number): string {
+  const prefix = publicPrefix(req);
+  const forwardedProto = req.headers["x-forwarded-proto"];
+  const secure = (req.socket as { encrypted?: boolean }).encrypted === true
+    || (typeof forwardedProto === "string" && forwardedProto.split(",")[0].trim().toLowerCase() === "https");
+  return `muse_session=${encodeURIComponent(token)}; HttpOnly; Path=${prefix || ""}/; SameSite=Lax; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
 }
 
 export interface ServerOptions {
@@ -153,10 +187,20 @@ export function createHatchServer(options?: ServerOptions): http.Server {
     const pathname = parsed.pathname;
 
     try {
+      if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && !requestIsSameOrigin(req)) {
+        sendJson(res, 403, { error: "请求来源不匹配。" }, { "Cache-Control": "no-store" });
+        return;
+      }
+
       if (method === "GET" && pathname === "/") {
         if (fs.existsSync(frontendPath)) {
           const html = fs.readFileSync(frontendPath, "utf-8");
-          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+          });
           res.end(html);
           return;
         }
@@ -165,11 +209,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       }
 
       if (method === "GET" && pathname === "/api/health") {
-        sendJson(res, 200, {
-          status: "ok",
-          runtime: "TypeScript / Node.js",
-          demoAccounts: DEMO_ACCOUNTS.map((a) => ({ email: a.email, displayName: a.displayName, plan: a.plan })),
-        });
+        sendJson(res, 200, { status: "ok", runtime: "TypeScript / Node.js" }, { "Cache-Control": "no-store" });
         return;
       }
 
@@ -185,14 +225,34 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       }
 
       if (method === "POST" && pathname === "/api/auth/login") {
-        const body = await readJsonBody<{ email?: string; password?: string }>(req);
-        const { token, user } = auth.login(body.email ?? "", body.password ?? "");
+        const body = await readJsonBody<{ username?: unknown; password?: unknown }>(req, 8 * 1024);
+        const username = typeof body.username === "string" ? body.username : "";
+        const password = typeof body.password === "string" ? body.password : "";
+        let login: ReturnType<AuthAndTenantManager["login"]>;
+        try {
+          login = auth.login(username, password, clientAddress(req));
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (message.startsWith("RATE_LIMITED:")) {
+            const seconds = Number(message.match(/\d+/)?.[0] ?? 900);
+            sendJson(res, 429, { error: "登录尝试过多，请稍后再试。" }, {
+              "Retry-After": String(Math.max(1, Math.min(seconds, 900))),
+              "Cache-Control": "no-store",
+            });
+            return;
+          }
+          if (message.startsWith("UNAUTHORIZED:")) {
+            sendJson(res, 401, { error: "用户名或密码不正确。" }, { "Cache-Control": "no-store" });
+            return;
+          }
+          throw err;
+        }
+        const { token, user } = login;
         const ctx = auth.authenticate(token)!;
         sendJson(
           res,
           200,
           {
-            token,
             user,
             agentName: ctx.workspace.getAgentName(),
             workspaceFiles: ctx.workspace.listFiles(),
@@ -203,7 +263,10 @@ export function createHatchServer(options?: ServerOptions): http.Server {
             chats: ctx.store.listChatConversations(),
             browserState: ctx.browser.getState(),
           },
-          { "Set-Cookie": "muse_session=" + encodeURIComponent(token) + "; HttpOnly; Path=" + (publicPrefix(req) || "") + "/; SameSite=Lax" }
+          {
+            "Set-Cookie": sessionCookie(req, token, 12 * 60 * 60),
+            "Cache-Control": "no-store",
+          }
         );
         return;
       }
@@ -214,7 +277,10 @@ export function createHatchServer(options?: ServerOptions): http.Server {
           res,
           200,
           { ok: true },
-          { "Set-Cookie": "muse_session=; HttpOnly; Path=" + (publicPrefix(req) || "") + "/; Max-Age=0; SameSite=Lax" }
+          {
+            "Set-Cookie": sessionCookie(req, "", 0),
+            "Cache-Control": "no-store",
+          }
         );
         return;
       }
@@ -222,9 +288,10 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       // Authenticated per-user sandbox routes below
       const ctx = auth.authenticate(extractToken(req));
       if (!ctx) {
-        sendJson(res, 401, { error: "UNAUTHORIZED: 请先登录测试账号。" });
+        sendJson(res, 401, { error: "UNAUTHORIZED: 请先登录。" }, { "Cache-Control": "no-store" });
         return;
       }
+      res.setHeader("Cache-Control", "private, no-store");
 
       if (method === "GET" && pathname === "/api/auth/me") {
         sendJson(res, 200, {
@@ -716,6 +783,8 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       const msg = err instanceof Error ? err.message : String(err);
       const status = msg.startsWith("PAYLOAD_TOO_LARGE")
         ? 413
+        : msg.startsWith("SERVICE_UNAVAILABLE")
+        ? 503
         : msg.startsWith("CONFLICT")
         ? 409
         : msg.startsWith("UNAUTHORIZED")

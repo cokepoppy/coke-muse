@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/backend/server.js",
     "dev": "npm run build && npm start",
+    "test:auth": "npm run build && node scripts/test-auth.mjs",
     "configure:local": "node scripts/configure-local-env.mjs"
   },
   "devDependencies": {
