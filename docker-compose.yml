@@ -15,8 +15,6 @@ services:
       MUSE_RUNTIME_TOKEN: ${MUSE_RUNTIME_TOKEN:?Set MUSE_RUNTIME_TOKEN in the local .env file}
       MUSE_BROWSER_URL: http://muse-browser-worker:8092
       MUSE_BROWSER_TOKEN: ${MUSE_BROWSER_TOKEN:?Set MUSE_BROWSER_TOKEN in the local .env file}
-    ports:
-      - "127.0.0.1:${MUSE_PORT:-8080}:8080"
     volumes:
       - muse-workspace:/app/workspace
     read_only: true
@@ -52,8 +50,60 @@ services:
     networks:
       - muse-api
       - muse-browser-api
+      - muse-web-upstream
     depends_on:
       muse-runtime:
+        condition: service_healthy
+
+  muse-local-ingress:
+    build:
+      context: .
+      dockerfile: runtime/Dockerfile.ingress
+    image: coke-muse-local-ingress:local
+    container_name: coke-muse-local-ingress
+    init: true
+    user: "10001:10001"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8080"
+      MUSE_UPSTREAM: http://muse-web:8080
+    ports:
+      - "127.0.0.1:${MUSE_PORT:-8080}:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 48
+    mem_limit: 128m
+    cpus: 0.25
+    ulimits:
+      nofile:
+        soft: 256
+        hard: 512
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - muse-web-upstream
+      - muse-local-ingress
+    depends_on:
+      muse-web:
         condition: service_healthy
       muse-browser-worker:
         condition: service_healthy
@@ -340,6 +390,15 @@ networks:
   muse-browser-public:
     name: coke-muse-browser-public
     driver: bridge
+  muse-web-upstream:
+    name: coke-muse-web-upstream
+    internal: true
+  muse-local-ingress:
+    name: coke-muse-local-ingress
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+      com.docker.network.bridge.host_binding_ipv4: "127.0.0.1"
   muse-model-private:
     name: coke-muse-model-private
     internal: true

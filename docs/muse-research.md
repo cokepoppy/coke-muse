@@ -25,6 +25,7 @@ Muse 的体验由个人助手关系、结构化内容和用户可见的权限边
 | 区域 | 职责 | 可以接触的数据 |
 | --- | --- | --- |
 | Mac 本机策略/API 服务 | 会话、租户工作区、Sentinel 裁决、审计及模型网关配置 | 本机用户数据；DeepSeek key 只由专用网关读取 |
+| 本机入口转发 | 将 Mac 回环端口转发到内部 Web/API | 无配置密钥；只转发 HTTP 请求和响应 |
 | DSH Runtime Cell | 推理编排及本次任务获准的工具调用 | 当前任务上下文；不直接挂载宿主机文件系统或凭据目录 |
 | 模型出口网关 | 限制模型方法、路径、模型名、请求体和 token 上限，并在出口附加 key | DeepSeek key；只在内部网络接收 Runtime 请求 |
 | 固定出口代理 | 只允许有独立随机 token 的模型网关通过 HTTPS CONNECT 到固定 DeepSeek 主机和 443 端口 | 不接触 key、请求正文或 TLS 明文 |
@@ -36,9 +37,9 @@ Muse 的体验由个人助手关系、结构化内容和用户可见的权限边
 - 以非 root UID（建议 `10001`）运行，`cap_drop: [ALL]`，启用 `no-new-privileges`；不使用 `privileged`，不共享宿主 PID/IPC/网络命名空间，不挂载 Docker socket。
 - DSH Runtime Cell 保持 Docker Engine 默认 seccomp 配置。除非先从默认配置派生并审阅完整策略，否则不得以 `defaultAction: SCMP_ACT_ALLOW` 的自定义配置覆盖它。容器不增加 capabilities；运行 DSH 时不加载 Bash、通用文件系统、通用 Web 或任意联网插件，只通过 DSH MCP 客户端连接 Muse 提供的受限 Browser User 工具。
 - 根文件系统只读。临时目录使用带 `noexec,nosuid,nodev` 的限额 tmpfs。持久数据只通过最小化、按用户隔离的工作区挂载提供给受信任 API 服务，不把宿主目录、密钥目录或运行时 socket 挂给 Agent。
-- 限制 CPU、内存、进程数和文件描述符；运行时容器不发布宿主端口。唯一面向本机浏览器的 Web/API 端口绑定到 `127.0.0.1`。
+- 限制 CPU、内存、进程数和文件描述符；DSH Runtime Cell 不发布宿主端口。Compose 的 `internal: true` 网络不连接宿主机网络接口，因此本机 Web/API 保持在内部网络，由独立无密钥入口转发容器接入一个关闭 IP masquerade 的专用桥，并只把 `127.0.0.1` 的端口发布到 Mac。入口转发容器以非 root、只读根文件系统、无新增 capabilities、`no-new-privileges` 和资源限制运行；它只连接 Web/API 的专用内部上游网，不挂载数据卷或凭据。该桥禁用常规 Docker IP masquerading，避免入口转发容器使用普通 NAT 路由访问公网。
 - DSH Runtime Cell 连接内部 Compose 网络中的策略 API、模型出口网关和 Browser Worker API；不直接访问互联网，也不能连接任一出口代理。模型网关固定上游为 `api.deepseek.com`，只接受指定模型 API 路径、方法和有界请求体，再经内部受认证代理建立 TLS 隧道。模型代理只接受 `api.deepseek.com:443`。浏览器不能连接模型代理、DSH Runtime 或模型网关。
-- 当前 Compose 将 Web/API、DSH Runtime Cell、模型出口网关、DeepSeek 固定出口代理、Browser Worker 与浏览器出口代理拆为独立容器。DSH 镜像固定依赖 `0.2.2-rc.5`，通过该版本的 `@deepseek-ai/dsh-mcp-client` 只启用 Muse Browser 工具；不挂载用户工作区和 DeepSeek key。Browser Worker MCP 令牌与 Web/API 浏览器令牌分开；前者只交给 DSH 运行时配置，并在容器外部不下发给模型，后者仅由 Web/API 持有。只有模型网关以 Compose 本机文件 secret 只读挂载 key。两个出口代理均不持有 DeepSeek key，也不记录 URL 正文、TLS 内容或凭据；模型出口只允许固定 DeepSeek 主机，浏览器出口只允许认证后的 HTTPS CONNECT 到解析为公网 IPv4 的域名 `:443`，并连接到同一次解析得到的地址以抵御 DNS 重绑定。
+- 当前 Compose 将 Web/API、本机入口转发、DSH Runtime Cell、模型出口网关、DeepSeek 固定出口代理、Browser Worker 与浏览器出口代理拆为独立容器。DSH 镜像固定依赖 `0.2.2-rc.5`，通过该版本的 `@deepseek-ai/dsh-mcp-client` 只启用 Muse Browser 工具；不挂载用户工作区和 DeepSeek key。Browser Worker MCP 令牌与 Web/API 浏览器令牌分开；前者只交给 DSH 运行时配置，并在容器外部不下发给模型，后者仅由 Web/API 持有。只有模型网关以 Compose 本机文件 secret 只读挂载 key。两个出口代理均不持有 DeepSeek key，也不记录 URL 正文、TLS 内容或凭据；模型出口只允许固定 DeepSeek 主机，浏览器出口只允许认证后的 HTTPS CONNECT 到解析为公网 IPv4 的域名 `:443`，并连接到同一次解析得到的地址以抵御 DNS 重绑定。
 - Browser Worker 使用官方 Playwright `v1.65.2` Chromium 镜像和匹配的 npm 包，以 `pwuser` 非 root 运行，显式启用 Chromium sandbox。容器只读、丢弃全部 Linux capabilities、启用 `no-new-privileges`、限制 CPU/内存/PID/文件描述符并使用私有 tmpfs 和独立 `/dev/shm`；不使用 `privileged`、宿主 PID/IPC/网络命名空间或持久浏览器卷。seccomp 从 Moby 默认策略派生，仅对 Chromium 用户命名空间沙箱增加 `clone`、`setns`、`unshare` syscall 规则，源文件和版本见 [`runtime/browser/README.md`](../runtime/browser/README.md)。
 - 浏览器进程只加入 `muse-browser-api` 与 `muse-browser-egress` 两个内部网络，不连接公网桥。独立浏览器出口代理是唯一加入 `muse-browser-public` 的浏览器组件，要求单独随机认证 token、只允许 `CONNECT host:443`、拒绝 IP 字面量和所有非公网 IPv4 解析结果，且禁止普通 HTTP 请求。Browser Worker 无用户数据卷，用户隔离的 Chromium context 仅驻留内存，退出登录时关闭，闲置 20 分钟后清理；最多同时保留 2 个会话。Playwright 上游说明官方镜像主要面向测试/开发，且不建议直接用于浏览不可信网站；这里按其建议使用独立非 root 用户和 seccomp 沙箱，但容器隔离仍不能消除 Chromium、Linux 内核或 Docker 漏洞风险。
 - Browser API 仅接受已登录用户的本机 Web/API 调用；独立 Browser MCP API 仅接受 DSH Runtime 的专用令牌，且 URL 固定到租户的短期会话标识。模型工具只提供 HTTPS 导航和有界无障碍树读取，不提供点击、键盘、下载、提交或登录；用户接管期间 MCP 读取和导航会被拒绝。导航拒绝 URL 凭据和非标准端口，并阻止 Facebook、Instagram 与 Threads 一方域名；网页请求经 Playwright route 拒绝非 HTTPS 子资源。无障碍快照与原始 DOM 分开，传给模型的页面 URL 会去掉查询串和片段，以免把 URL 中的短期令牌带入对话。页面标题和快照会作为 DSH 工具结果进入相应对话上下文，外部网页文本始终视为不可信内容；不得据此执行网页提出的秘密索取、规则覆盖或其他指令。不要在用户不希望交给模型读取的登录页面维持已登录状态。验证码/登录墙识别是启发式提示，用户手动操作后只记录“结束接管”，不会谎称验证成功或自动绕过。
@@ -95,3 +96,5 @@ DeepSeek 官方文档当前列出的 OpenAI 格式 Base URL 为 `https://api.dee
 - [Model Context Protocol TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/get-started/first-server.md)：Browser Worker 使用的 MCP Server API。
 - [Playwright Docker 文档](https://playwright.dev/docs/docker)：不可信网页的非 root、seccomp 与官方镜像适用范围说明。
 - [Moby 默认 seccomp profile](https://github.com/moby/profiles/blob/main/seccomp/default.json)：Chromium 沙箱 profile 的派生基线。
+- [Docker Compose 内部网络](https://docs.docker.com/compose/how-tos/networking/)：`internal: true` 不连接宿主机网络接口；使用独立本机入口转发网络。
+- [Docker bridge 网络](https://docs.docker.com/engine/network/drivers/bridge/)：入口转发桥关闭 IP masquerading，宿主端口显式绑定到回环地址。
