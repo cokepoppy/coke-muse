@@ -233,9 +233,9 @@
         <i data-lucide="shield-alert" class="w-3.5 h-3.5 text-teal-700"></i>
         <span id="pending-sentinel-count">1 待审批</span>
       </button>
-      <button onclick="openLiveBrowser('https://www.kayak.com/flights/SFO-TYO/2026-12-08')" class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 hover:bg-gray-200 text-gray-700 transition">
+      <button onclick="openLiveBrowser('')" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 hover:bg-gray-200 text-gray-700 transition">
         <i data-lucide="globe" class="w-3.5 h-3.5 text-blue-600"></i>
-        <span>实时浏览器</span>
+        <span class="hidden sm:inline">Browser User</span>
       </button>
       
       <span id="current-user-pill" data-testid="current-user-pill" class="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-[#FBF9F5] text-gray-700 border border-gray-200"></span>
@@ -259,7 +259,7 @@
     </div>
   </div>
 
-  <!-- LIVE BROWSER TAKEOVER MODAL (ISOLATED CHROMIUM INSIDE RUNTIME CELL) -->
+  <!-- BROWSER USER MODAL (ISOLATED CHROMIUM CONTAINER) -->
   <div id="browser-modal" class="hidden fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-5">
     <div id="browser-modal-card" class="sheet-anim w-full max-w-4xl max-h-[90vh] bg-white rounded-2xl border border-gray-200 shadow-2xl flex flex-col overflow-hidden">
       <!-- Populated dynamically -->
@@ -368,10 +368,10 @@ const appState = {
           id: 'm6',
           sender: 'muse',
           type: 'browser_task',
-          title: '云端浏览器后台任务 · 东京直飞比价',
-          url: 'https://www.kayak.com/flights/SFO-TYO/2026-12-08',
-          status: 'paused_captcha',
-          summary: '已筛选 3 个直飞低价方案，但在进入航司选座页时遇到人机验证，已自动暂停等待你接管。',
+          title: 'Browser User · 尚未启动',
+          url: '',
+          status: 'idle',
+          summary: '此卡片没有模拟航班结果。打开后可在独立浏览器中查看真实网页并由你手动接管。',
           time: '09:18',
           reactions: []
         }
@@ -663,10 +663,16 @@ const appState = {
 
   browserSession: {
     open: false,
-    url: 'https://www.kayak.com/flights/SFO-TYO/2026-12-08',
-    status: 'paused_captcha', // 'running' | 'paused_captcha' | 'user_takeover' | 'completed'
+    url: 'about:blank',
+    title: '',
+    status: 'idle',
     showA11yTree: false,
-    captchaSolved: false
+    needsAttention: false,
+    userTakeover: false,
+    screenshotDataUrl: '',
+    a11ySnapshot: null,
+    error: '',
+    textDraft: ''
   },
 
   voiceSession: {
@@ -687,7 +693,7 @@ const appState = {
 
   activityFilter: 'all',
   activityLog: [
-    { id: 'act1', time: '09:18', category: 'browser', actor: 'Browser Sub-Agent', detail: '访问 kayak.com（无障碍树模式），检测到人机验证后自动暂停等待接管', badge: 'PAUSED' },
+    { id: 'act1', time: '09:18', category: 'browser', actor: 'Browser User', detail: '尚未打开隔离浏览器会话', badge: 'IDLE' },
     { id: 'act2', time: '09:14', category: 'sentinel', actor: 'Sentinel Policy', detail: '拦截 Gmail 外发邮件提案（进程已标记 eBPF TAINTED），已推送带外审批卡', badge: 'PENDING' },
     { id: 'act3', time: '09:14', category: 'workspace', actor: 'Hatch Runtime', detail: '生成产物 ~/workspace/秋游家长同意书.pdf 并归档至 Library', badge: 'ARTIFACT' },
     { id: 'act4', time: '08:00', category: 'loop', actor: 'Memory Loop', detail: '完成每小时记忆对账，写入 memory.claims 并刷新 Feed 今日早报', badge: 'CRON' }
@@ -1284,6 +1290,11 @@ function renderMessageBubble(msg) {
   }
 
   if (msg.type === 'browser_task') {
+    const browserStatusLabel = appState.browserSession.status === 'user_takeover'
+      ? '用户接管'
+      : appState.browserSession.status === 'ready' || appState.browserSession.status === 'needs_attention'
+      ? '已打开'
+      : '未启动';
     return `
       <div class="flex items-end gap-2">
         <img src="${AVATAR_SRC}" alt="Muse" class="w-6 h-6 rounded-full object-cover border border-amber-200 flex-shrink-0">
@@ -1293,15 +1304,15 @@ function renderMessageBubble(msg) {
               <i data-lucide="globe" class="w-4 h-4 text-blue-600"></i>
               <span>${escapeHtml(msg.title)}</span>
             </div>
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold mono ${appState.browserSession.captchaSolved ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
-              ${appState.browserSession.captchaSolved ? '已恢复运行' : '等待接管'}
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold mono ${appState.browserSession.status === 'user_takeover' ? 'bg-blue-100 text-blue-800' : 'bg-gray-100 text-gray-700'}">
+              ${browserStatusLabel}
             </span>
           </div>
           <div class="p-3.5">
             <p class="text-[12.5px] text-gray-600 leading-relaxed mb-3">${escapeHtml(msg.summary)}</p>
             <button onclick="openLiveBrowser('${escapeHtml(msg.url)}')" class="w-full py-2 rounded-xl bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition">
               <i data-lucide="mouse-pointer-click" class="w-3.5 h-3.5"></i>
-              <span>接管实时浏览器 (Live Takeover)</span>
+              <span>打开 Browser User</span>
             </button>
           </div>
         </div>
@@ -1788,10 +1799,8 @@ function dispatchUserMessage(text) {
       });
     } else if (lower.includes('机票') || lower.includes('浏览器') || lower.includes('东京')) {
       pushMuseBubbles(chat, [
-        '正在唤醒 Runtime Cell 里的隔离 Chromium，以无障碍树模式为你检索下周 SFO → TYO 直飞航班。',
-        '我在航司选座页遇到了人机验证（CAPTCHA），已按安全规范自动暂停——现在为你打开 Live Browser 接管窗口。'
+        '当前处于离线预览，尚未启动真实网页任务。连接 DSH Runtime 后，我可以按你的请求查看公开 HTTPS 页面；登录、点击、输入和提交需要你在 Browser User 中接管。'
       ]);
-      setTimeout(() => openLiveBrowser('https://www.kayak.com/flights/SFO-TYO/2026-12-08'), 450);
     } else if (lower.includes('space') || lower.includes('健身')) {
       const newSpaceId = 'fitness-' + Date.now();
       appState.spaces.unshift({
@@ -2060,16 +2069,57 @@ function resolveApproval(decision) {
 }
 
 // ============================================================================
-// LIVE BROWSER TAKEOVER MODAL (ACCESSIBILITY TREE + CAPTCHA)
+// BROWSER USER (REAL ISOLATED CHROMIUM + MANUAL TAKEOVER)
 // ============================================================================
 
-function openLiveBrowser(url) {
+function updateBrowserState(state) {
+  if (!state || typeof state !== 'object') return;
+  Object.assign(appState.browserSession, {
+    url: String(state.url || 'about:blank'),
+    title: String(state.title || ''),
+    status: String(state.status || 'idle'),
+    needsAttention: Boolean(state.needsAttention),
+    userTakeover: Boolean(state.userTakeover),
+    screenshotDataUrl: typeof state.screenshotDataUrl === 'string' ? state.screenshotDataUrl : '',
+    a11ySnapshot: state.a11ySnapshot && typeof state.a11ySnapshot === 'object' ? state.a11ySnapshot : null,
+    error: typeof state.error === 'string' ? state.error : ''
+  });
+}
+
+async function openLiveBrowser(url) {
   appState.browserSession.open = true;
-  if (url) appState.browserSession.url = url;
-  renderBrowserModal();
+  appState.browserSession.error = '';
   const modal = document.getElementById('browser-modal');
   if (modal) modal.classList.remove('hidden');
+  if (url) {
+    appState.browserSession.url = normalizeBrowserUrl(url);
+    appState.browserSession.status = 'running';
+    appState.browserSession.screenshotDataUrl = '';
+    appState.browserSession.a11ySnapshot = null;
+  }
+  renderBrowserModal();
+  try {
+    const state = url
+      ? await apiJson('/api/browser/navigate', { method: 'POST', body: JSON.stringify({ url: normalizeBrowserUrl(url) }) })
+      : await apiJson('/api/browser/state');
+    updateBrowserState(state);
+    await refreshBackendActivities();
+  } catch (error) {
+    appState.browserSession.error = error.message || '隔离浏览器暂时不可用。';
+    appState.browserSession.status = url ? 'error' : 'idle';
+    if (!url) {
+      appState.browserSession.screenshotDataUrl = '';
+      appState.browserSession.a11ySnapshot = null;
+    }
+  }
+  renderBrowserModal();
   if (window.lucide) window.lucide.createIcons();
+}
+
+function normalizeBrowserUrl(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : 'https://' + text;
 }
 
 function closeLiveBrowser() {
@@ -2082,125 +2132,147 @@ function renderBrowserModal() {
   const card = document.getElementById('browser-modal-card');
   if (!card) return;
   const bs = appState.browserSession;
-  const isTakeover = bs.status === 'user_takeover';
+  const isTakeover = bs.userTakeover || bs.status === 'user_takeover';
+  const image = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(bs.screenshotDataUrl || '') ? bs.screenshotDataUrl : '';
+  const tree = typeof bs.a11ySnapshot?.tree === 'string' ? bs.a11ySnapshot.tree : '';
+  const statusText = isTakeover
+    ? '你正在操作隔离浏览器。Muse 不会在后台同时操作页面。'
+    : bs.status === 'needs_attention'
+    ? '页面可能要求登录或人工验证。识别依赖页面标题与无障碍文本的启发式规则，请检查实际页面。'
+    : bs.status === 'ready'
+    ? '真实网页已打开。Agent 只会按你的请求导航或读取页面文字；这些文字可能进入对话上下文。交互请点击“接管”。'
+    : bs.status === 'running'
+    ? '正在启动隔离 Chromium 并加载网页…'
+    : bs.status === 'error'
+    ? '浏览器无法显示此页面。请检查地址或稍后重试。'
+    : '输入 HTTPS 地址后打开网页。Browser User 使用独立会话，不读取 Mac 浏览器的 Cookie。';
 
   card.innerHTML = `
     <div class="px-4 py-3 bg-gray-900 text-white flex items-center justify-between gap-3">
-      <div class="flex items-center gap-2.5 min-w-0">
-        <span class="flex gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-red-400"></span><span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span><span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span></span>
-        <span class="text-xs font-mono text-gray-300 truncate bg-gray-800 px-3 py-1 rounded-lg">${escapeHtml(bs.url)}</span>
+      <div class="min-w-0 flex-1">
+        <div class="flex items-center gap-2 mb-2">
+          <span class="flex gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-red-400"></span><span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span><span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span></span>
+          <span class="text-xs font-semibold text-gray-200">Browser User · 隔离 Chromium</span>
+        </div>
+        <form class="flex gap-2" onsubmit="browserNavigateFromInput(event)">
+          <input id="browser-address" value="${escapeHtml(bs.url === 'about:blank' ? '' : bs.url)}" placeholder="https://example.com" inputmode="url" autocomplete="url" class="min-w-0 flex-1 rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-xs text-white outline-none focus:border-blue-400" aria-label="网页 HTTPS 地址">
+          <button type="submit" class="rounded-lg bg-blue-600 hover:bg-blue-500 px-3 py-2 text-xs font-semibold">打开</button>
+        </form>
       </div>
-      <div class="flex items-center gap-2 flex-shrink-0">
-        <button onclick="toggleA11yTree()" class="px-2.5 py-1 rounded-lg text-xs font-medium border transition ${bs.showA11yTree ? 'bg-blue-600 border-blue-500 text-white' : 'bg-gray-800 border-gray-700 text-gray-300 hover:bg-gray-700'}">
-          ${bs.showA11yTree ? '隐藏无障碍树' : '查看模型所见 A11y Tree'}
-        </button>
-        <button onclick="closeLiveBrowser()" class="p-1 rounded-lg hover:bg-gray-800 text-gray-400 hover:text-white">
-          <i data-lucide="x" class="w-4 h-4"></i>
-        </button>
+      <button onclick="closeLiveBrowser()" aria-label="关闭窗口" class="p-2 rounded-lg hover:bg-gray-800 text-gray-400 hover:text-white">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+    </div>
+
+    <div class="px-4 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between gap-3 flex-wrap">
+      <div class="text-xs text-gray-700 font-medium" role="status">${escapeHtml(statusText)}</div>
+      <div class="flex items-center gap-2">
+        <button onclick="toggleA11yTree()" class="px-2.5 py-1.5 rounded-lg text-xs font-medium border ${bs.showA11yTree ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-100'}">${bs.showA11yTree ? '隐藏无障碍树' : '查看无障碍树'}</button>
+        ${isTakeover
+          ? '<button onclick="toggleBrowserTakeover()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-200 hover:bg-gray-300 text-gray-800">结束接管</button>'
+          : '<button onclick="toggleBrowserTakeover()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white" ' + (image ? '' : 'disabled') + '>接管页面</button>'}
+        <button onclick="closeBrowserSession()" class="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-gray-300 bg-white hover:bg-red-50 text-gray-700">关闭会话</button>
       </div>
     </div>
 
-    <div class="px-4 py-2 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2 flex-wrap">
-      <div class="text-xs text-amber-900 font-medium">
-        ${bs.captchaSolved
-          ? '✅ 人机验证已通过！浏览器子智能体已恢复在后台为您比价。'
-          : isTakeover
-          ? '🖐️ 您正在人工接管实时浏览器：Browser Sub-Agent 已完全挂起，请点击下方复选框完成验证。'
-          : '⏸️ 检测到人机验证 (CAPTCHA)：Muse 严禁擅自绕过，已自动暂停等待您点击接管。'}
+    ${bs.needsAttention ? '<div class="px-4 py-2 bg-amber-50 text-amber-900 border-b border-amber-200 text-xs">检测到可能的登录墙或安全验证提示。检测不保证准确；Browser User 不会自动绕过或伪造验证结果。</div>' : ''}
+    ${bs.error ? `<div class="px-4 py-2 bg-red-50 text-red-800 border-b border-red-200 text-xs">${escapeHtml(bs.error)}</div>` : ''}
+
+    <div class="flex-1 min-h-0 overflow-y-auto bg-gray-100 ${bs.showA11yTree ? 'grid grid-cols-1 lg:grid-cols-12' : ''}">
+      <div class="${bs.showA11yTree ? 'lg:col-span-8' : ''} p-2 sm:p-4 flex items-center justify-center min-h-[240px]">
+        ${image
+          ? `<img id="browser-screen-image" src="${image}" alt="隔离浏览器当前页面截图" draggable="false" onpointerup="handleBrowserScreenPointer(event)" class="max-h-[58vh] sm:max-h-[68vh] max-w-full w-auto h-auto object-contain bg-white shadow-sm rounded-lg ${isTakeover ? 'cursor-crosshair' : ''}" style="touch-action:none;user-select:none">`
+          : `<div class="w-full min-h-[240px] flex items-center justify-center rounded-xl border border-dashed border-gray-300 bg-white text-sm text-gray-500">${bs.status === 'running' ? '正在加载网页…' : '尚无网页截图'}</div>`}
       </div>
-      ${!bs.captchaSolved ? `
-        <button onclick="toggleBrowserTakeover()" class="px-3 py-1 rounded-lg text-xs font-bold transition ${isTakeover ? 'bg-gray-200 text-gray-800' : 'bg-blue-600 hover:bg-blue-700 text-white'}">
-          ${isTakeover ? '退出接管' : '立即接管浏览器 (Take Over)'}
-        </button>
-      ` : ''}
+      ${bs.showA11yTree ? `<aside class="lg:col-span-4 max-h-[38vh] lg:max-h-[68vh] overflow-auto p-4 bg-slate-950 text-emerald-300 mono text-[11px] leading-relaxed"><div class="text-slate-400 pb-2 mb-2 border-b border-slate-800">精简无障碍树 · 你请求 Agent 查看时，这些页面文字可能进入对话上下文；页面内容始终视为不可信输入。</div><pre class="whitespace-pre-wrap">${escapeHtml(tree || '当前页面没有可用的无障碍快照。')}</pre></aside>` : ''}
     </div>
 
-    <div class="flex-1 overflow-y-auto grid grid-cols-1 ${bs.showA11yTree ? 'md:grid-cols-12' : ''} bg-gray-50">
-      <div class="${bs.showA11yTree ? 'md:col-span-7 border-r border-gray-200' : ''} p-6 flex flex-col items-center justify-center min-h-[340px]">
-        <div class="w-full max-w-md bg-white rounded-2xl border border-gray-200 shadow-sm p-5 space-y-4">
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-sm text-gray-900">SFO → TYO (2026-12-08) · 直飞检索</span>
-            <span class="text-xs mono text-emerald-700 font-semibold">$842 起</span>
-          </div>
-          ${!bs.captchaSolved ? `
-            <div class="p-4 rounded-xl bg-gray-50 border border-gray-200 space-y-3">
-              <div class="text-xs font-semibold text-gray-700">安全验证：请确认您是人类用户</div>
-              <button onclick="solveBrowserCaptcha()" class="w-full p-3 rounded-xl border-2 flex items-center justify-between transition ${isTakeover ? 'border-blue-500 bg-blue-50/50 hover:bg-blue-50 cursor-pointer' : 'border-gray-200 bg-gray-100 opacity-70 cursor-not-allowed'}">
-                <span class="flex items-center gap-2.5 text-sm font-medium text-gray-800">
-                  <span class="w-5 h-5 rounded border-2 border-gray-400 bg-white inline-block"></span>
-                  <span>我不是机器人 (Verify Human)</span>
-                </span>
-                <span class="text-[10px] mono text-gray-400">CAPTCHA</span>
-              </button>
-              ${!isTakeover ? `<div class="text-[11px] text-amber-700">请先点击上方「立即接管浏览器」暂停子智能体后再操作。</div>` : ''}
-            </div>
-          ` : `
-            <div class="space-y-2.5">
-              <div class="p-3 rounded-xl border border-blue-200 bg-blue-50/40 flex items-center justify-between">
-                <div>
-                  <div class="text-xs font-bold text-gray-900">ANA NH7 · 11:20 SFO → 15:40+1 NRT</div>
-                  <div class="text-[11px] text-gray-500">直飞 · 靠窗空位 24A 可选 · 含 2 件托运</div>
-                </div>
-                <span class="text-sm font-bold mono text-blue-700">$842</span>
-              </div>
-              <div class="p-3 rounded-xl border border-gray-200 flex items-center justify-between">
-                <div>
-                  <div class="text-xs font-bold text-gray-900">JAL JL57 · 12:05 SFO → 16:15+1 NRT</div>
-                  <div class="text-[11px] text-gray-500">直飞 · 2-4-2 宽体布局</div>
-                </div>
-                <span class="text-sm font-bold mono text-gray-800">$889</span>
-              </div>
-              <button onclick="handBackToMuse()" class="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition">交还给 Muse 继续整理比价单</button>
-            </div>
-          `}
-        </div>
-      </div>
-
-      ${bs.showA11yTree ? `
-        <div class="md:col-span-5 p-4 bg-slate-950 text-emerald-300 mono text-[11.5px] leading-relaxed overflow-y-auto">
-          <div class="text-slate-400 pb-2 mb-2 border-b border-slate-800"># Browser Sub-Agent 视角：Accessibility Tree（无原始 DOM，禁执行页面 JS）</div>
-<pre class="whitespace-pre-wrap">[RootWebArea] "Kayak SFO-TYO Flights"
-  ├─ [heading level=1] "SFO → TYO (2026-12-08)"
-  ├─ [region] "Security Check"
-  │   └─ [checkbox name="Verify Human" checked=${bs.captchaSolved}]
-  ├─ [status] "Sub-Agent State: ${bs.status}"
-  └─ [security] "JS Execution: BLOCKED | Raw DOM: STRIPPED"</pre>
-        </div>
-      ` : ''}
+    <div class="px-3 sm:px-4 py-3 border-t border-gray-200 bg-white flex items-center gap-2 flex-wrap">
+      <input id="browser-user-text" value="${escapeHtml(bs.textDraft || '')}" oninput="updateBrowserTextDraft(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();browserSendText()}" placeholder="输入文字到网页当前焦点…" class="min-w-[180px] flex-1 rounded-lg border border-gray-300 px-3 py-2 text-xs outline-none focus:border-blue-400" ${isTakeover ? '' : 'disabled'}>
+      <button onclick="browserSendText()" class="px-3 py-2 rounded-lg text-xs font-semibold bg-gray-900 text-white disabled:opacity-40" ${isTakeover ? '' : 'disabled'}>输入</button>
+      <button onclick="browserPress('Enter')" class="px-2.5 py-2 rounded-lg text-xs border border-gray-300 disabled:opacity-40" ${isTakeover ? '' : 'disabled'}>Enter</button>
+      <button onclick="browserScroll(-650)" class="px-2.5 py-2 rounded-lg text-xs border border-gray-300 disabled:opacity-40" ${isTakeover ? '' : 'disabled'}>↑</button>
+      <button onclick="browserScroll(650)" class="px-2.5 py-2 rounded-lg text-xs border border-gray-300 disabled:opacity-40" ${isTakeover ? '' : 'disabled'}>↓</button>
+      <span class="w-full text-[10px] text-gray-500">${isTakeover ? '点击截图中的位置、输入文字或滚动页面。外部网页可能包含恶意内容。' : '截图点击、键盘输入和滚动仅在你接管后启用。'}</span>
     </div>
   `;
+  if (window.lucide) window.lucide.createIcons();
 }
 
 function toggleA11yTree() {
   appState.browserSession.showA11yTree = !appState.browserSession.showA11yTree;
   renderBrowserModal();
-  if (window.lucide) window.lucide.createIcons();
 }
 
-function toggleBrowserTakeover() {
-  appState.browserSession.status = appState.browserSession.status === 'user_takeover' ? 'paused_captcha' : 'user_takeover';
-  renderBrowserModal();
-  if (window.lucide) window.lucide.createIcons();
+async function browserNavigateFromInput(event) {
+  event.preventDefault();
+  const address = document.getElementById('browser-address')?.value || '';
+  await openLiveBrowser(address);
 }
 
-function solveBrowserCaptcha() {
-  if (appState.browserSession.status !== 'user_takeover') {
-    showToast('请先点击「立即接管浏览器」后再完成验证');
-    return;
+async function toggleBrowserTakeover() {
+  if (!liveBackendMode) { showToast('本机 Browser Worker 未连接。', 'danger'); return; }
+  const enabled = !appState.browserSession.userTakeover;
+  try {
+    const state = await apiJson('/api/browser/takeover', { method: 'POST', body: JSON.stringify({ enabled }) });
+    updateBrowserState(state);
+    await refreshBackendActivities();
+  } catch (error) {
+    appState.browserSession.error = error.message || '接管状态更新失败。';
+    showToast(appState.browserSession.error, 'danger');
   }
-  appState.browserSession.captchaSolved = true;
-  appState.browserSession.status = 'completed';
-  addActivity('browser', 'Live Browser Takeover', '用户接管实时浏览器并完成人机验证，已解锁 ANA/JAL 直飞结果', 'VERIFIED');
   renderBrowserModal();
-  renderApp();
-  showToast('人机验证已通过！');
 }
 
-function handBackToMuse() {
-  closeLiveBrowser();
-  const chat = appState.chats[appState.activeChatId] || appState.chats.main;
-  pushMuseBubbles(chat, ['已接回浏览器控制权！ANA NH7 直飞 $842（24A 靠窗位可选）已存入你的东京行程草案，需要时随时让我发起带外购票审批。']);
-  renderApp();
+async function browserUserAction(action) {
+  if (!liveBackendMode || !appState.browserSession.userTakeover) return;
+  try {
+    const state = await apiJson('/api/browser/action', { method: 'POST', body: JSON.stringify({ action }) });
+    updateBrowserState(state);
+    appState.browserSession.textDraft = '';
+    renderBrowserModal();
+  } catch (error) {
+    appState.browserSession.error = error.message || '网页操作失败。';
+    showToast(appState.browserSession.error, 'danger');
+    renderBrowserModal();
+  }
+}
+
+function handleBrowserScreenPointer(event) {
+  if (!appState.browserSession.userTakeover) return;
+  const image = event.currentTarget;
+  const rect = image.getBoundingClientRect();
+  const x = Math.round((event.clientX - rect.left) * image.naturalWidth / rect.width);
+  const y = Math.round((event.clientY - rect.top) * image.naturalHeight / rect.height);
+  void browserUserAction({ type: 'click', x, y });
+}
+
+function updateBrowserTextDraft(text) {
+  appState.browserSession.textDraft = String(text || '').slice(0, 1000);
+}
+
+function browserSendText() {
+  const text = document.getElementById('browser-user-text')?.value || '';
+  if (text) void browserUserAction({ type: 'type', text });
+}
+
+function browserPress(key) {
+  void browserUserAction({ type: 'press', key });
+}
+
+function browserScroll(deltaY) {
+  void browserUserAction({ type: 'scroll', deltaY });
+}
+
+async function closeBrowserSession() {
+  if (!liveBackendMode) return;
+  try {
+    const state = await apiJson('/api/browser/close', { method: 'POST', body: '{}' });
+    updateBrowserState(state);
+  } catch (error) {
+    showToast(error.message || '关闭浏览器会话失败。', 'danger');
+  }
+  renderBrowserModal();
 }
 
 // ============================================================================
@@ -2773,35 +2845,6 @@ resolveApproval = async function(decision) {
     return;
   }
   return _origResolveApproval(decision);
-};
-
-const _origOpenLiveBrowser = openLiveBrowser;
-openLiveBrowser = async function(url) {
-  if (liveBackendMode && url) {
-    try {
-      const st = await apiJson('/api/browser/navigate', { method: 'POST', body: JSON.stringify({ url }) });
-      appState.browserSession.status = st.status;
-      appState.browserSession.captchaSolved = !st.captchaDetected;
-      await refreshBackendActivities();
-    } catch (e) {}
-  }
-  return _origOpenLiveBrowser(url);
-};
-
-const _origToggleBrowserTakeover = toggleBrowserTakeover;
-toggleBrowserTakeover = async function() {
-  if (liveBackendMode && appState.browserSession.status !== 'user_takeover') {
-    try { await apiJson('/api/browser/takeover', { method: 'POST' }); await refreshBackendActivities(); } catch (e) {}
-  }
-  return _origToggleBrowserTakeover();
-};
-
-const _origSolveBrowserCaptcha = solveBrowserCaptcha;
-solveBrowserCaptcha = async function() {
-  if (liveBackendMode && appState.browserSession.status === 'user_takeover') {
-    try { await apiJson('/api/browser/resume', { method: 'POST' }); await refreshBackendActivities(); } catch (e) {}
-  }
-  return _origSolveBrowserCaptcha();
 };
 
 const _origDispatchUserMessage = dispatchUserMessage;

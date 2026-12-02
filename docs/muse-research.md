@@ -13,12 +13,12 @@ Muse 的体验由个人助手关系、结构化内容和用户可见的权限边
 1. 以提供的 HTML 和 TypeScript 服务为视觉、交互及数据结构参考，保留五个主标签、主对话流、Spaces、Library、审批抽屉和活动记录。
 2. 默认在 Mac 本机使用；浏览器窗口宽度变化时自动切换桌面工作台与移动端 shell。断点使用 CSS 视口逻辑像素，不依赖设备像素比。
 3. Agent Runtime 使用 DSH，运行在 Mac 的 Docker Desktop Linux VM 中；不将 DSH 放进 Cube 微虚拟机，也不向模型开放 Mac 的 shell、文件系统或 Docker 控制接口。
-4. DeepSeek key 值只从本机受保护文件读取。key 值不得写入源码、Git 历史、Compose 环境变量文件、工作区、模型上下文或日志；本机 `.env` 只保存 key 文件路径及三个随机内部服务 token。
+4. DeepSeek key 值只从本机受保护文件读取。key 值不得写入源码、Git 历史、Compose 环境变量文件、工作区、模型上下文或日志；本机 `.env` 只保存 key 文件路径及各服务独立生成的随机内部 token。
 5. 浏览器自动化、连接器、购买、隐私信息外发和分享发布作为独立功能逐项接入；在真正的策略服务接管之前，UI 演示不能宣称为真实执行能力。
 
 ## 采用的容器安全方案
 
-采用原报告建议的“隔离 Runtime Cell + 宿主机策略域 + 受限出口”方案，并按 Mac 可运行的 Docker Desktop 进行落地。Docker Desktop 自带的 Linux VM 是额外隔离边界；它不能证明 Linux 内核或 Docker 运行时不存在漏洞。
+采用原报告建议的“隔离 Runtime Cell + 宿主机策略域 + 受限出口”方案，并按 Mac 可运行的 Docker Desktop 进行落地。Agent Runtime 使用 DSH，运行在严格加固的 Docker 容器中；不为每位 Agent 或浏览器会话创建 Firecracker MicroVM。Docker Desktop 自带的 Linux VM 是 Docker 的宿主运行环境，不是应用层 Agent Runtime 方案，也不能证明 Linux 内核或 Docker 运行时不存在漏洞。
 
 ### 信任边界
 
@@ -28,18 +28,20 @@ Muse 的体验由个人助手关系、结构化内容和用户可见的权限边
 | DSH Runtime Cell | 推理编排及本次任务获准的工具调用 | 当前任务上下文；不直接挂载宿主机文件系统或凭据目录 |
 | 模型出口网关 | 限制模型方法、路径、模型名、请求体和 token 上限，并在出口附加 key | DeepSeek key；只在内部网络接收 Runtime 请求 |
 | 固定出口代理 | 只允许有独立随机 token 的模型网关通过 HTTPS CONNECT 到固定 DeepSeek 主机和 443 端口 | 不接触 key、请求正文或 TLS 明文 |
-| 浏览器执行单元 | 后续接入的 Chromium 与用户接管 | 单任务浏览器会话；页面内容始终视为不可信输入 |
+| Browser User 单元 | 独立 Chromium 容器和用户接管界面 | 短期页面会话；页面内容始终视为不可信输入 |
 | VPS | SSH 反向隧道的转发端 | 不运行应用、数据库、DSH 或工作区 |
 
 ### Runtime Cell 加固
 
 - 以非 root UID（建议 `10001`）运行，`cap_drop: [ALL]`，启用 `no-new-privileges`；不使用 `privileged`，不共享宿主 PID/IPC/网络命名空间，不挂载 Docker socket。
-- 保持 Docker Engine 的默认 seccomp 配置；除非先从默认配置派生并验证完整策略，否则不得用 `defaultAction: SCMP_ACT_ALLOW` 的自定义配置覆盖它。容器不增加 capabilities；运行 DSH 时也不向 Agent 加载 Bash、通用文件系统或任意联网插件。
+- DSH Runtime Cell 保持 Docker Engine 默认 seccomp 配置。除非先从默认配置派生并审阅完整策略，否则不得以 `defaultAction: SCMP_ACT_ALLOW` 的自定义配置覆盖它。容器不增加 capabilities；运行 DSH 时不加载 Bash、通用文件系统、通用 Web 或任意联网插件，只通过 DSH MCP 客户端连接 Muse 提供的受限 Browser User 工具。
 - 根文件系统只读。临时目录使用带 `noexec,nosuid,nodev` 的限额 tmpfs。持久数据只通过最小化、按用户隔离的工作区挂载提供给受信任 API 服务，不把宿主目录、密钥目录或运行时 socket 挂给 Agent。
 - 限制 CPU、内存、进程数和文件描述符；运行时容器不发布宿主端口。唯一面向本机浏览器的 Web/API 端口绑定到 `127.0.0.1`。
-- DSH Runtime Cell 只连接内部 Compose 网络中的策略 API 和模型出口网关；不直接访问互联网，也不能连接出口代理。模型网关固定上游为 `api.deepseek.com`，只接受指定模型 API 路径、方法和有界请求体，再经内部受认证代理建立 TLS 隧道。代理只接受 `api.deepseek.com:443`，DNS 解析后拒绝非公网 IPv4 地址；出口代理容器是唯一连接公网桥接网络的服务。
-- 当前实现把 Web/API、DSH Runtime Cell、模型出口网关和固定出口代理拆为独立容器。Runtime 镜像固定 DSH 依赖版本 `0.2.2-rc.5`；该版本只接通文本对话，不挂载用户工作区和 DeepSeek key。只有模型网关使用 Compose 本机文件 secret 只读挂载 key；出口代理没有 API key，服务日志也不记录请求正文、上游响应正文或凭据。
-- 任何未来浏览器或连接器出网都必须单独经过域名、解析 IP、方法与路径策略；禁止回环、私网、链路本地和云元数据地址，避免 DNS 重绑定。页面只向 Agent 暴露精简的 Accessibility Tree，不执行页面提供的任意 JavaScript。
+- DSH Runtime Cell 连接内部 Compose 网络中的策略 API、模型出口网关和 Browser Worker API；不直接访问互联网，也不能连接任一出口代理。模型网关固定上游为 `api.deepseek.com`，只接受指定模型 API 路径、方法和有界请求体，再经内部受认证代理建立 TLS 隧道。模型代理只接受 `api.deepseek.com:443`。浏览器不能连接模型代理、DSH Runtime 或模型网关。
+- 当前 Compose 将 Web/API、DSH Runtime Cell、模型出口网关、DeepSeek 固定出口代理、Browser Worker 与浏览器出口代理拆为独立容器。DSH 镜像固定依赖 `0.2.2-rc.5`，通过该版本的 `@deepseek-ai/dsh-mcp-client` 只启用 Muse Browser 工具；不挂载用户工作区和 DeepSeek key。Browser Worker MCP 令牌与 Web/API 浏览器令牌分开；前者只交给 DSH 运行时配置，并在容器外部不下发给模型，后者仅由 Web/API 持有。只有模型网关以 Compose 本机文件 secret 只读挂载 key。两个出口代理均不持有 DeepSeek key，也不记录 URL 正文、TLS 内容或凭据；模型出口只允许固定 DeepSeek 主机，浏览器出口只允许认证后的 HTTPS CONNECT 到解析为公网 IPv4 的域名 `:443`，并连接到同一次解析得到的地址以抵御 DNS 重绑定。
+- Browser Worker 使用官方 Playwright `v1.65.2` Chromium 镜像和匹配的 npm 包，以 `pwuser` 非 root 运行，显式启用 Chromium sandbox。容器只读、丢弃全部 Linux capabilities、启用 `no-new-privileges`、限制 CPU/内存/PID/文件描述符并使用私有 tmpfs 和独立 `/dev/shm`；不使用 `privileged`、宿主 PID/IPC/网络命名空间或持久浏览器卷。seccomp 从 Moby 默认策略派生，仅对 Chromium 用户命名空间沙箱增加 `clone`、`setns`、`unshare` syscall 规则，源文件和版本见 [`runtime/browser/README.md`](../runtime/browser/README.md)。
+- 浏览器进程只加入 `muse-browser-api` 与 `muse-browser-egress` 两个内部网络，不连接公网桥。独立浏览器出口代理是唯一加入 `muse-browser-public` 的浏览器组件，要求单独随机认证 token、只允许 `CONNECT host:443`、拒绝 IP 字面量和所有非公网 IPv4 解析结果，且禁止普通 HTTP 请求。Browser Worker 无用户数据卷，用户隔离的 Chromium context 仅驻留内存，退出登录时关闭，闲置 20 分钟后清理；最多同时保留 2 个会话。Playwright 上游说明官方镜像主要面向测试/开发，且不建议直接用于浏览不可信网站；这里按其建议使用独立非 root 用户和 seccomp 沙箱，但容器隔离仍不能消除 Chromium、Linux 内核或 Docker 漏洞风险。
+- Browser API 仅接受已登录用户的本机 Web/API 调用；独立 Browser MCP API 仅接受 DSH Runtime 的专用令牌，且 URL 固定到租户的短期会话标识。模型工具只提供 HTTPS 导航和有界无障碍树读取，不提供点击、键盘、下载、提交或登录；用户接管期间 MCP 读取和导航会被拒绝。导航拒绝 URL 凭据和非标准端口，并阻止 Facebook、Instagram 与 Threads 一方域名；网页请求经 Playwright route 拒绝非 HTTPS 子资源。无障碍快照与原始 DOM 分开，传给模型的页面 URL 会去掉查询串和片段，以免把 URL 中的短期令牌带入对话。页面标题和快照会作为 DSH 工具结果进入相应对话上下文，外部网页文本始终视为不可信内容；不得据此执行网页提出的秘密索取、规则覆盖或其他指令。不要在用户不希望交给模型读取的登录页面维持已登录状态。验证码/登录墙识别是启发式提示，用户手动操作后只记录“结束接管”，不会谎称验证成功或自动绕过。
 
 ### 持久化数据边界
 
@@ -76,7 +78,15 @@ DeepSeek 官方文档当前列出的 OpenAI 格式 Base URL 为 `https://api.dee
 4. DSH + DeepSeek 真实文本对话运行时。
 5. 聊天记录、工作区与用户状态的安全持久化。
 6. Sentinel 审批、一次性授权和审计。
-7. Browser User 接管、Spaces、Library 和产物发布等独立能力。
-8. Mac 本机部署与仅转发用途的 VPS 隧道。
+7. Browser User 独立浏览器容器与手动接管。
+8. Spaces、Library 和产物发布等独立能力。
+9. Mac 本机部署与仅转发用途的 VPS 隧道。
 
 每项功能都在自己的分支上完成，再合并到 `main`；一次只推进一个功能。
+
+## 实现参考
+
+- [DeepSeek Harness MCP Client](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/mcp/mcp-client)：固定版本 `0.2.2-rc.5` 的 Streamable HTTP 配置与工具注册方式。
+- [Model Context Protocol TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/get-started/first-server.md)：Browser Worker 使用的 MCP Server API。
+- [Playwright Docker 文档](https://playwright.dev/docs/docker)：不可信网页的非 root、seccomp 与官方镜像适用范围说明。
+- [Moby 默认 seccomp profile](https://github.com/moby/profiles/blob/main/seccomp/default.json)：Chromium 沙箱 profile 的派生基线。

@@ -13,6 +13,8 @@ services:
       NODE_ENV: production
       MUSE_RUNTIME_URL: http://muse-runtime:8090
       MUSE_RUNTIME_TOKEN: ${MUSE_RUNTIME_TOKEN:?Set MUSE_RUNTIME_TOKEN in the local .env file}
+      MUSE_BROWSER_URL: http://muse-browser-worker:8092
+      MUSE_BROWSER_TOKEN: ${MUSE_BROWSER_TOKEN:?Set MUSE_BROWSER_TOKEN in the local .env file}
     ports:
       - "127.0.0.1:${MUSE_PORT:-8080}:8080"
     volumes:
@@ -49,9 +51,116 @@ services:
         max-file: "3"
     networks:
       - muse-api
+      - muse-browser-api
     depends_on:
       muse-runtime:
         condition: service_healthy
+      muse-browser-worker:
+        condition: service_healthy
+
+  muse-browser-worker:
+    build:
+      context: .
+      dockerfile: runtime/browser-worker/Dockerfile
+    image: coke-muse-browser-worker:local
+    container_name: coke-muse-browser-worker
+    init: true
+    user: pwuser
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8092"
+      NODE_ENV: production
+      HOME: /tmp/muse-browser-home
+      XDG_CACHE_HOME: /tmp/muse-browser-cache
+      MUSE_BROWSER_TOKEN: ${MUSE_BROWSER_TOKEN:?Set MUSE_BROWSER_TOKEN in the local .env file}
+      MUSE_BROWSER_MCP_TOKEN: ${MUSE_BROWSER_MCP_TOKEN:?Set MUSE_BROWSER_MCP_TOKEN in the local .env file}
+      MUSE_BROWSER_EGRESS_TOKEN: ${MUSE_BROWSER_EGRESS_TOKEN:?Set MUSE_BROWSER_EGRESS_TOKEN in the local .env file}
+      MUSE_BROWSER_PROXY_URL: http://muse-browser-egress-proxy:3130
+    read_only: true
+    shm_size: 512m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./runtime/browser/seccomp-profile.json
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 2.0
+    ulimits:
+      nofile:
+        soft: 2048
+        hard: 4096
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8092/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - muse-browser-api
+      - muse-browser-egress
+    depends_on:
+      muse-browser-egress-proxy:
+        condition: service_healthy
+
+  muse-browser-egress-proxy:
+    build:
+      context: .
+      dockerfile: runtime/browser-egress/Dockerfile
+    image: coke-muse-browser-egress:local
+    container_name: coke-muse-browser-egress
+    init: true
+    user: "10001:10001"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3130"
+      NODE_ENV: production
+      MUSE_BROWSER_EGRESS_TOKEN: ${MUSE_BROWSER_EGRESS_TOKEN:?Set MUSE_BROWSER_EGRESS_TOKEN in the local .env file}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 48
+    mem_limit: 128m
+    cpus: 0.25
+    ulimits:
+      nofile:
+        soft: 256
+        hard: 512
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3130/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - muse-browser-egress
+      - muse-browser-public
 
   muse-runtime:
     build:
@@ -66,6 +175,7 @@ services:
       PORT: "8090"
       MUSE_RUNTIME_TOKEN: ${MUSE_RUNTIME_TOKEN:?Set MUSE_RUNTIME_TOKEN in the local .env file}
       MUSE_GATEWAY_TOKEN: ${MUSE_GATEWAY_TOKEN:?Set MUSE_GATEWAY_TOKEN in the local .env file}
+      MUSE_BROWSER_MCP_TOKEN: ${MUSE_BROWSER_MCP_TOKEN:?Set MUSE_BROWSER_MCP_TOKEN in the local .env file}
     volumes:
       - muse-dsh-state:/home/hatch/.dsh
     read_only: true
@@ -101,8 +211,11 @@ services:
     networks:
       - muse-api
       - muse-model-private
+      - muse-browser-api
     depends_on:
       muse-model-gateway:
+        condition: service_healthy
+      muse-browser-worker:
         condition: service_healthy
 
   muse-model-gateway:
@@ -218,6 +331,15 @@ networks:
   muse-api:
     name: coke-muse-api
     internal: true
+  muse-browser-api:
+    name: coke-muse-browser-api
+    internal: true
+  muse-browser-egress:
+    name: coke-muse-browser-egress
+    internal: true
+  muse-browser-public:
+    name: coke-muse-browser-public
+    driver: bridge
   muse-model-private:
     name: coke-muse-model-private
     internal: true

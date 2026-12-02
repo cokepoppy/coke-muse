@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { AuthAndTenantManager, DEMO_ACCOUNTS } from "./auth.js";
-import type { GrantScope, SpaceRecord } from "./types.js";
+import type { BrowserAction, GrantScope, SpaceRecord } from "./types.js";
 
 const DEFAULT_PORT = Number(process.env.PORT ?? 8080);
 
@@ -112,7 +112,7 @@ export function createHatchServer(options?: ServerOptions): http.Server {
       }
 
       if (method === "POST" && pathname === "/api/auth/logout") {
-        auth.logout(extractToken(req));
+        await auth.logout(extractToken(req));
         sendJson(
           res,
           200,
@@ -264,24 +264,67 @@ export function createHatchServer(options?: ServerOptions): http.Server {
         return;
       }
 
+      if (method === "GET" && pathname === "/api/browser/state") {
+        const state = await ctx.browser.refresh();
+        sendJson(res, 200, state);
+        return;
+      }
+
       if (method === "POST" && pathname === "/api/browser/navigate") {
-        const body = await readJsonBody<{ url: string }>(req);
+        const body = await readJsonBody<{ url?: string }>(req, 8 * 1024);
+        if (typeof body.url !== "string") {
+          sendJson(res, 400, { error: "INVALID_URL: 请输入网页地址。" });
+          return;
+        }
         const state = await ctx.browser.navigate(body.url);
-        ctx.store.logActivity("browser", "Browser Sub-Agent", `导航至 ${body.url}（状态：${state.status}）`, state.status.toUpperCase());
+        const hostname = new URL(state.url).hostname;
+        ctx.store.logActivity("browser", "Browser User", `打开隔离浏览器站点 ${hostname}（状态：${state.status}）`, state.status.toUpperCase());
         sendJson(res, 200, state);
         return;
       }
 
       if (method === "POST" && pathname === "/api/browser/takeover") {
-        const state = ctx.browser.beginUserTakeover();
-        ctx.store.logActivity("browser", "Live Browser Takeover", "用户接管实时浏览器，子智能体已挂起", "TAKEOVER");
+        const body = await readJsonBody<{ enabled?: boolean }>(req, 1024);
+        if (body.enabled !== true && body.enabled !== false) {
+          sendJson(res, 400, { error: "INVALID_ACTION: 接管状态不正确。" });
+          return;
+        }
+        const state = body.enabled ? await ctx.browser.beginUserTakeover() : await ctx.browser.endUserTakeover();
+        ctx.store.logActivity("browser", "Browser User", body.enabled ? "用户接管隔离浏览器" : "用户结束浏览器接管", body.enabled ? "TAKEOVER" : "USER_RETURN");
         sendJson(res, 200, state);
         return;
       }
 
       if (method === "POST" && pathname === "/api/browser/resume") {
-        const state = ctx.browser.completeTakeoverAndResume();
-        ctx.store.logActivity("browser", "Live Browser Takeover", "用户完成人机验证并交还浏览器控制权", "VERIFIED");
+        const state = await ctx.browser.endUserTakeover();
+        ctx.store.logActivity("browser", "Browser User", "用户结束浏览器接管；页面仍保持打开", "USER_RETURN");
+        sendJson(res, 200, state);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/browser/action") {
+        const body = await readJsonBody<{ action?: BrowserAction }>(req, 4 * 1024);
+        if (!body.action || typeof body.action !== "object") {
+          sendJson(res, 400, { error: "INVALID_ACTION: 浏览器操作格式不正确。" });
+          return;
+        }
+        const state = await ctx.browser.performUserAction(body.action);
+        const actionLabel = body.action.type === "click" ? "点击"
+          : body.action.type === "type" ? "输入文字"
+          : body.action.type === "press" ? "按键"
+          : body.action.type === "scroll" ? "滚动"
+          : "导航";
+        let hostname = "当前页面";
+        try { hostname = new URL(state.url).hostname; } catch { /* about:blank */ }
+        ctx.store.logActivity("browser", "Browser User", `用户在隔离浏览器${actionLabel}（${hostname}）；未记录输入内容`, "USER_ACTION");
+        sendJson(res, 200, state);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/browser/close") {
+        await ctx.browser.close();
+        const state = ctx.browser.getState();
+        ctx.store.logActivity("browser", "Browser User", "用户关闭隔离浏览器会话", "CLOSED");
         sendJson(res, 200, state);
         return;
       }

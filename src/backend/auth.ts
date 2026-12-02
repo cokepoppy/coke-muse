@@ -102,9 +102,13 @@ export class AuthAndTenantManager {
     return { token, user: this.toPublicUser(acc) };
   }
 
-  public logout(token: string | null): void {
+  public async logout(token: string | null): Promise<void> {
     if (token) {
+      const userId = this.sessions.get(token);
       this.sessions.delete(token);
+      if (userId && ![...this.sessions.values()].includes(userId)) {
+        await this.sandboxes.get(userId)?.browser.close().catch(() => undefined);
+      }
     }
   }
 
@@ -133,7 +137,7 @@ export class AuthAndTenantManager {
     const store = new HatchStateStore(path.join(realUserRoot, "hatch_state.json"));
     const workspace = new HatchWorkspaceEngine(store, path.join(realUserRoot, "home"), acc.defaultAgentName);
     const sentinel = new SentinelPolicyEngine(store);
-    const browser = new AccessibilityBrowserSubAgent();
+    const browser = new AccessibilityBrowserSubAgent(acc.userId);
 
     // Seed initial per-user Spaces if empty
     if (store.read().spaces.length === 0) {

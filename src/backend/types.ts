@@ -111,17 +111,30 @@ export interface SpaceRecord {
 export type BrowserStatus =
   | "idle"
   | "running"
-  | "paused_captcha"
+  | "ready"
+  | "needs_attention"
   | "user_takeover"
-  | "completed";
+  | "error";
+
+export type BrowserAction =
+  | { type: "click"; x: number; y: number }
+  | { type: "type"; text: string }
+  | { type: "press"; key: string }
+  | { type: "scroll"; deltaY: number }
+  | { type: "navigate"; url: string };
 
 export interface BrowserSessionState {
   sessionId: string;
   url: string;
+  title: string;
   status: BrowserStatus;
-  captchaDetected: boolean;
+  needsAttention: boolean;
+  userTakeover: boolean;
   playwrightInstalled: boolean;
+  screenshotDataUrl: string;
   a11ySnapshot: Record<string, unknown> | null;
+  updatedAt: number;
+  error?: string;
 }
 
 export interface PersistedState {
