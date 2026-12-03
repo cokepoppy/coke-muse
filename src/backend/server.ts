@@ -487,7 +487,12 @@ export function createHatchServer(options?: ServerOptions): http.Server {
             method: "POST",
             redirect: "error",
             headers: { authorization: `Bearer ${runtimeToken}`, "content-type": "application/json" },
-            body: JSON.stringify({ userId: ctx.user.userId, conversationId, message }),
+            body: JSON.stringify({
+              userId: ctx.user.userId,
+              browserSessionId: ctx.browser.getState().sessionId,
+              conversationId,
+              message,
+            }),
             signal: AbortSignal.timeout(180_000),
           });
           const runtimeData = await runtimeRes.json().catch(() => null) as { sessionId?: unknown; message?: unknown } | null;

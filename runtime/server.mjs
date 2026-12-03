@@ -21,6 +21,7 @@ await mkdir('/tmp/dsh-cache', { recursive: true, mode: 0o700 });
 
 const safeId = /^[a-zA-Z0-9_-]{1,80}$/;
 const safeSessionId = /^[a-zA-Z0-9._-]{1,180}$/;
+const safeBrowserSessionId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
 function matchesToken(received, expected) {
   const left = Buffer.from(received || '');
@@ -159,10 +160,13 @@ const personaText = [
   '涉及真实世界操作时，说明当前运行环境尚未接入该能力。',
 ].join('\n');
 
-async function getTenantState(userId) {
+async function getTenantState(userId, browserSessionId) {
   const key = tenantKey(userId);
   let state = tenantSessions.get(key);
-  if (state) return state;
+  if (state) {
+    if (state.browserSessionId !== browserSessionId) throw new Error('Browser session ownership changed.');
+    return state;
+  }
 
   const home = path.join(dshRoot, key);
   await mkdir(home, { recursive: true, mode: 0o700 });
@@ -177,7 +181,7 @@ async function getTenantState(userId) {
   ].join('\n');
   const patchPath = path.join(home, 'muse-runtime.cordis.yml');
   await writeFile(pluginPath, pluginSource, { encoding: 'utf8', mode: 0o600 });
-  await writeFile(patchPath, createSafetyPatch('./muse-persona.mjs', browserSessionId(userId)), { encoding: 'utf8', mode: 0o600 });
+  await writeFile(patchPath, createSafetyPatch('./muse-persona.mjs', browserSessionId), { encoding: 'utf8', mode: 0o600 });
 
   let sessions = {};
   try {
@@ -203,7 +207,7 @@ async function getTenantState(userId) {
     model: 'deepseek-flash',
     maxTokens: 8192,
   });
-  state = { key, home, sessions, harness, activeSessionIds: new Set() };
+  state = { key, home, sessions, harness, browserSessionId, activeSessionIds: new Set() };
   tenantSessions.set(key, state);
   harnesses.set(key, harness);
   return state;
@@ -236,6 +240,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const body = await readJsonBody(req, 24 * 1024);
     if (typeof body.userId !== 'string' || !safeId.test(body.userId)
+      || typeof body.browserSessionId !== 'string' || !safeBrowserSessionId.test(body.browserSessionId)
       || typeof body.conversationId !== 'string' || !safeId.test(body.conversationId)
       || typeof body.message !== 'string' || !body.message.trim() || body.message.length > 12_000) {
       res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
@@ -251,7 +256,7 @@ const server = http.createServer(async (req, res) => {
     }
     inFlight.add(ownerKey);
     try {
-      const state = await getTenantState(body.userId);
+      const state = await getTenantState(body.userId, body.browserSessionId);
       if (res.destroyed) {
         tenantSessions.delete(ownerKey);
         harnesses.delete(ownerKey);
