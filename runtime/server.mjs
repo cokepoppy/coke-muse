@@ -28,6 +28,38 @@ function matchesToken(received, expected) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+function safeFailureDetails(error) {
+  const safeField = value => {
+    if (typeof value !== 'string' || !/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/.test(value)) return undefined;
+    return value;
+  };
+  const message = String(error?.message || '').toLowerCase();
+  const categories = [
+    ['session_state', /\b(?:session|resume|occupied|already running)\b/],
+    ['timeout', /\b(?:timeout|timed out)\b/],
+    ['transport', /\b(?:transport|stdio|child process|exit code|eof)\b/],
+    ['authentication', /\b(?:unauthorized|forbidden|invalid token|\b401\b|\b403\b)\b/],
+    ['rate_limit', /\b(?:rate limit|\b429\b)\b/],
+    ['provider', /\b(?:provider|model api|upstream)\b/],
+    ['browser_tool', /\b(?:browser|mcp)\b/],
+    ['configuration', /\b(?:config|patch|yaml|cordis)\b/],
+  ];
+  const category = categories.find(([, pattern]) => pattern.test(message))?.[0] || 'other';
+  const rpcData = error?.data && typeof error.data === 'object' ? error.data : undefined;
+  const details = {
+    category,
+    name: safeField(error?.name) || 'Error',
+    code: safeField(error?.code) || safeField(error?.cause?.code),
+    causeName: safeField(error?.cause?.name),
+    rpcCode: Number.isInteger(error?.code) ? error.code : undefined,
+    rpcDataCode: safeField(rpcData?.code),
+    rpcDataName: safeField(rpcData?.name),
+    rpcDataKeys: rpcData ? Object.keys(rpcData).filter(key => /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/.test(key)).slice(0, 8) : undefined,
+    status: Number.isInteger(error?.status) ? error.status : undefined,
+  };
+  return Object.fromEntries(Object.entries(details).filter(([, value]) => value !== undefined));
+}
+
 async function readJsonBody(req, maxBytes) {
   const chunks = [];
   let bytes = 0;
@@ -171,7 +203,7 @@ async function getTenantState(userId) {
     model: 'deepseek-flash',
     maxTokens: 8192,
   });
-  state = { key, home, sessions, harness };
+  state = { key, home, sessions, harness, activeSessionIds: new Set() };
   tenantSessions.set(key, state);
   harnesses.set(key, harness);
   return state;
@@ -237,13 +269,22 @@ const server = http.createServer(async (req, res) => {
       res.once('close', stopIfDisconnected);
       try {
         if (res.destroyed) throw new Error('Request disconnected.');
-        const result = await state.harness.run(body.message.trim(), sessionId ? { sessionId } : undefined);
+        let result;
+        if (sessionId && !state.activeSessionIds.has(sessionId)) {
+          // run({ sessionId }) targets an in-process Session; restore history after a runtime restart first.
+          const session = await state.harness.resumeSession(sessionId);
+          state.activeSessionIds.add(sessionId);
+          result = await session.run(body.message.trim());
+        } else {
+          result = await state.harness.run(body.message.trim(), sessionId ? { sessionId } : undefined);
+        }
         if (res.destroyed) throw new Error('Request disconnected.');
         if (typeof result.sessionId !== 'string' || !safeSessionId.test(result.sessionId)
           || typeof result.finalResponse !== 'string' || !result.finalResponse.trim()) {
           throw new Error('DSH did not return a complete assistant response.');
         }
         state.sessions[body.conversationId] = result.sessionId;
+        state.activeSessionIds.add(result.sessionId);
         await saveSessionMap(state);
         const payload = JSON.stringify({ sessionId: result.sessionId, message: result.finalResponse });
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(payload) });
@@ -259,7 +300,8 @@ const server = http.createServer(async (req, res) => {
     const status = Number(error?.status) === 413 ? 413 : 502;
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ error: status === 413 ? 'Chat request is too large.' : 'DSH could not complete this reply.' }));
-    process.stderr.write(status === 413 ? 'DSH request rejected: payload limit exceeded.\n' : 'DSH turn failed.\n');
+    if (status === 413) process.stderr.write('DSH request rejected: payload limit exceeded.\n');
+    else process.stderr.write(`DSH turn failed: ${JSON.stringify(safeFailureDetails(error))}.\n`);
   }
 });
 
