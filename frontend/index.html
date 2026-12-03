@@ -259,7 +259,7 @@
         <i data-lucide="shield-alert" class="w-3.5 h-3.5 text-teal-700"></i>
         <span id="pending-sentinel-count">1 待审批</span>
       </button>
-      <button onclick="openLiveBrowser('')" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 hover:bg-gray-200 text-gray-700 transition">
+      <button aria-label="打开 Browser User" onclick="openLiveBrowser('', appState.activeChatId)" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 hover:bg-gray-200 text-gray-700 transition">
         <i data-lucide="globe" class="w-3.5 h-3.5 text-blue-600"></i>
         <span class="hidden sm:inline">Browser User</span>
       </button>
@@ -286,7 +286,7 @@
   </div>
 
   <!-- BROWSER USER MODAL (ISOLATED CHROMIUM CONTAINER) -->
-  <div id="browser-modal" class="hidden fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-5">
+  <div id="browser-modal" role="dialog" aria-modal="true" aria-labelledby="browser-modal-title" class="hidden fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-5">
     <div id="browser-modal-card" class="sheet-anim w-full max-w-4xl max-h-[90vh] bg-white rounded-2xl border border-gray-200 shadow-2xl flex flex-col overflow-hidden">
       <!-- Populated dynamically -->
     </div>
@@ -690,6 +690,10 @@ const appState = {
 
   browserSession: {
     open: false,
+    conversationId: 'main',
+    returnedFromTakeover: false,
+    isTransitioning: false,
+    secretText: false,
     url: 'about:blank',
     title: '',
     status: 'idle',
@@ -1319,7 +1323,7 @@ function renderMessageBubble(msg) {
           </div>
           <div class="p-3.5">
             <p class="text-[12.5px] text-gray-600 leading-relaxed mb-3">${escapeHtml(msg.summary)}</p>
-            <button onclick="openLiveBrowser('${escapeHtml(msg.url)}')" class="w-full py-2 rounded-xl bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition">
+            <button onclick="openLiveBrowser('${escapeHtml(msg.url)}', appState.activeChatId)" class="w-full py-2 rounded-xl bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition">
               <i data-lucide="mouse-pointer-click" class="w-3.5 h-3.5"></i>
               <span>打开 Browser User</span>
             </button>
@@ -2104,7 +2108,11 @@ function updateBrowserState(state) {
   });
 }
 
-async function openLiveBrowser(url) {
+async function openLiveBrowser(url, conversationId = appState.activeChatId) {
+  appState.browserSession.conversationId = appState.chats[conversationId] ? conversationId : (appState.activeChatId || 'main');
+  appState.browserSession.returnedFromTakeover = false;
+  appState.browserSession.textDraft = '';
+  appState.browserSession.secretText = false;
   appState.browserSession.open = true;
   appState.browserSession.error = '';
   const modal = document.getElementById('browser-modal');
@@ -2154,9 +2162,9 @@ function renderBrowserModal() {
   const image = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(bs.screenshotDataUrl || '') ? bs.screenshotDataUrl : '';
   const tree = typeof bs.a11ySnapshot?.tree === 'string' ? bs.a11ySnapshot.tree : '';
   const statusText = isTakeover
-    ? '你正在操作隔离浏览器。Muse 不会在后台同时操作页面。'
+    ? '你正在操作隔离浏览器。Muse 已暂停网页操作；请在这里自行登录或完成验证。'
     : bs.status === 'needs_attention'
-    ? '页面可能要求登录或人工验证。识别依赖页面标题与无障碍文本的启发式规则，请检查实际页面。'
+    ? '页面可能要求登录或人工验证。接管后请在网页中自行处理，完成后点“交还给 Muse”，再继续当前任务。不要把密码发到聊天里。'
     : bs.status === 'ready'
     ? '真实网页已打开。Agent 只会按你的请求导航或读取页面文字；这些文字可能进入对话上下文。交互请点击“接管”。'
     : bs.status === 'running'
@@ -2170,11 +2178,11 @@ function renderBrowserModal() {
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2 mb-2">
           <span class="flex gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-red-400"></span><span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span><span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span></span>
-          <span class="text-xs font-semibold text-gray-200">Browser User · 隔离 Chromium</span>
+          <span id="browser-modal-title" class="text-xs font-semibold text-gray-200">Browser User · 隔离 Chromium</span>
         </div>
         <form class="flex gap-2" onsubmit="browserNavigateFromInput(event)">
           <input id="browser-address" value="${escapeHtml(bs.url === 'about:blank' ? '' : bs.url)}" placeholder="https://example.com" inputmode="url" autocomplete="url" class="min-w-0 flex-1 rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-xs text-white outline-none focus:border-blue-400" aria-label="网页 HTTPS 地址">
-          <button type="submit" class="rounded-lg bg-blue-600 hover:bg-blue-500 px-3 py-2 text-xs font-semibold">打开</button>
+          <button type="submit" class="rounded-lg bg-blue-600 hover:bg-blue-500 px-3 py-2 text-xs font-semibold">${isTakeover ? '前往' : '打开'}</button>
         </form>
       </div>
       <button onclick="closeLiveBrowser()" aria-label="关闭窗口" class="p-2 rounded-lg hover:bg-gray-800 text-gray-400 hover:text-white">
@@ -2187,11 +2195,16 @@ function renderBrowserModal() {
       <div class="flex items-center gap-2">
         <button onclick="toggleA11yTree()" class="px-2.5 py-1.5 rounded-lg text-xs font-medium border ${bs.showA11yTree ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-100'}">${bs.showA11yTree ? '隐藏无障碍树' : '查看无障碍树'}</button>
         ${isTakeover
-          ? '<button onclick="toggleBrowserTakeover()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-200 hover:bg-gray-300 text-gray-800">结束接管</button>'
-          : '<button onclick="toggleBrowserTakeover()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white" ' + (image ? '' : 'disabled') + '>接管页面</button>'}
+          ? `<button onclick="handBackBrowserToMuse()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50" ${bs.isTransitioning ? 'disabled' : ''}>${bs.isTransitioning ? '正在交还…' : '交还给 Muse'}</button>`
+          : `<button onclick="toggleBrowserTakeover()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50" ${(image && !bs.isTransitioning) ? '' : 'disabled'}>${bs.isTransitioning ? '正在接管…' : '接管页面'}</button>`}
         <button onclick="closeBrowserSession()" class="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-gray-300 bg-white hover:bg-red-50 text-gray-700">关闭会话</button>
       </div>
     </div>
+
+    ${bs.returnedFromTakeover ? `<div class="px-4 py-3 bg-blue-50 border-b border-blue-100 flex items-center justify-between gap-3 flex-wrap">
+      <div class="text-xs text-blue-900">页面已交还。Muse 可以读取当前页面并接着处理这段对话里的网页任务。</div>
+      <button onclick="continueBrowserTask()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white" ${!liveBackendMode || appState.isTyping ? 'disabled' : ''}>让 Muse 继续</button>
+    </div>` : ''}
 
     ${bs.needsAttention ? '<div class="px-4 py-2 bg-amber-50 text-amber-900 border-b border-amber-200 text-xs">检测到可能的登录墙或安全验证提示。检测不保证准确；Browser User 不会自动绕过或伪造验证结果。</div>' : ''}
     ${bs.error ? `<div class="px-4 py-2 bg-red-50 text-red-800 border-b border-red-200 text-xs">${escapeHtml(bs.error)}</div>` : ''}
@@ -2206,7 +2219,8 @@ function renderBrowserModal() {
     </div>
 
     <div class="px-3 sm:px-4 py-3 border-t border-gray-200 bg-white flex items-center gap-2 flex-wrap">
-      <input id="browser-user-text" value="${escapeHtml(bs.textDraft || '')}" oninput="updateBrowserTextDraft(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();browserSendText()}" placeholder="输入文字到网页当前焦点…" class="min-w-[180px] flex-1 rounded-lg border border-gray-300 px-3 py-2 text-xs outline-none focus:border-blue-400" ${isTakeover ? '' : 'disabled'}>
+      <input id="browser-user-text" type="${bs.secretText ? 'password' : 'text'}" autocomplete="${bs.secretText ? 'off' : 'on'}" value="${escapeHtml(bs.textDraft || '')}" oninput="updateBrowserTextDraft(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();browserSendText()}" placeholder="先点击网页输入框，再在这里输入…" aria-label="输入到网页当前焦点" class="min-w-[180px] flex-1 rounded-lg border border-gray-300 px-3 py-2 text-xs outline-none focus:border-blue-400" ${isTakeover ? '' : 'disabled'}>
+      <button onclick="toggleBrowserSecretText()" aria-pressed="${bs.secretText ? 'true' : 'false'}" class="px-2.5 py-2 rounded-lg text-xs border border-gray-300 ${bs.secretText ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-white text-gray-700'} disabled:opacity-40" ${isTakeover ? '' : 'disabled'}>${bs.secretText ? '密码已隐藏' : '隐藏输入'}</button>
       <button onclick="browserSendText()" class="px-3 py-2 rounded-lg text-xs font-semibold bg-gray-900 text-white disabled:opacity-40" ${isTakeover ? '' : 'disabled'}>输入</button>
       <button onclick="browserPress('Enter')" class="px-2.5 py-2 rounded-lg text-xs border border-gray-300 disabled:opacity-40" ${isTakeover ? '' : 'disabled'}>Enter</button>
       <button onclick="browserScroll(-650)" class="px-2.5 py-2 rounded-lg text-xs border border-gray-300 disabled:opacity-40" ${isTakeover ? '' : 'disabled'}>↑</button>
@@ -2225,21 +2239,69 @@ function toggleA11yTree() {
 async function browserNavigateFromInput(event) {
   event.preventDefault();
   const address = document.getElementById('browser-address')?.value || '';
-  await openLiveBrowser(address);
+  if (appState.browserSession.userTakeover) {
+    await browserUserAction({ type: 'navigate', url: normalizeBrowserUrl(address) });
+    return;
+  }
+  await openLiveBrowser(address, appState.browserSession.conversationId);
 }
 
 async function toggleBrowserTakeover() {
-  if (!liveBackendMode) { showToast('本机 Browser Worker 未连接。', 'danger'); return; }
-  const enabled = !appState.browserSession.userTakeover;
+  if (!liveBackendMode || appState.browserSession.isTransitioning) { showToast('本机 Browser Worker 未连接或正在切换控制权。', 'danger'); return; }
+  const enabled = !(appState.browserSession.userTakeover || appState.browserSession.status === 'user_takeover');
+  appState.browserSession.isTransitioning = true;
+  renderBrowserModal();
   try {
     const state = await apiJson('/api/browser/takeover', { method: 'POST', body: JSON.stringify({ enabled }) });
     updateBrowserState(state);
+    appState.browserSession.returnedFromTakeover = false;
     await refreshBackendActivities();
   } catch (error) {
     appState.browserSession.error = error.message || '接管状态更新失败。';
     showToast(appState.browserSession.error, 'danger');
+  } finally {
+    appState.browserSession.isTransitioning = false;
   }
   renderBrowserModal();
+}
+
+async function handBackBrowserToMuse() {
+  if (!liveBackendMode || !appState.browserSession.userTakeover || appState.browserSession.isTransitioning) return;
+  appState.browserSession.isTransitioning = true;
+  renderBrowserModal();
+  try {
+    const state = await apiJson('/api/browser/takeover', { method: 'POST', body: JSON.stringify({ enabled: false }) });
+    updateBrowserState(state);
+    appState.browserSession.returnedFromTakeover = true;
+    appState.browserSession.textDraft = '';
+    appState.browserSession.secretText = false;
+    await refreshBackendActivities();
+  } catch (error) {
+    appState.browserSession.error = error.message || '交还浏览器失败。';
+    showToast(appState.browserSession.error, 'danger');
+  } finally {
+    appState.browserSession.isTransitioning = false;
+  }
+  renderBrowserModal();
+}
+
+function continueBrowserTask() {
+  if (!liveBackendMode || appState.isTyping) return;
+  const conversationId = appState.browserSession.conversationId;
+  const chat = appState.chats[conversationId];
+  if (!chat) {
+    showToast('找不到发起网页任务的对话，请切回原对话后重试。', 'danger');
+    return;
+  }
+  const text = '我已完成浏览器接管并把页面交还给你。请读取当前页面，继续处理本对话中的网页任务，只报告页面确认的信息；不要购买、付款、预订、发送或提交表单。';
+  chat.messages.push({ id: 'u-' + Date.now(), sender: 'user', type: 'text', text, time: nowTimeStr(), reactions: [] });
+  appState.activeChatId = chat.id;
+  appState.activeView = 'chat';
+  appState.browserSession.returnedFromTakeover = false;
+  appState.isTyping = true;
+  closeLiveBrowser();
+  renderApp();
+  void runLiveMuseTurn(chat, text);
 }
 
 async function browserUserAction(action) {
@@ -2269,9 +2331,21 @@ function updateBrowserTextDraft(text) {
   appState.browserSession.textDraft = String(text || '').slice(0, 1000);
 }
 
+function toggleBrowserSecretText() {
+  if (!appState.browserSession.userTakeover) return;
+  appState.browserSession.secretText = !appState.browserSession.secretText;
+  appState.browserSession.textDraft = '';
+  renderBrowserModal();
+  document.getElementById('browser-user-text')?.focus();
+}
+
 function browserSendText() {
   const text = document.getElementById('browser-user-text')?.value || '';
-  if (text) void browserUserAction({ type: 'type', text });
+  if (!text) return;
+  appState.browserSession.textDraft = '';
+  appState.browserSession.secretText = false;
+  renderBrowserModal();
+  void browserUserAction({ type: 'type', text });
 }
 
 function browserPress(key) {
@@ -2290,6 +2364,9 @@ async function closeBrowserSession() {
   } catch (error) {
     showToast(error.message || '关闭浏览器会话失败。', 'danger');
   }
+  appState.browserSession.textDraft = '';
+  appState.browserSession.secretText = false;
+  appState.browserSession.returnedFromTakeover = false;
   renderBrowserModal();
 }
 
