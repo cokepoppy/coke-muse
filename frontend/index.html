@@ -253,18 +253,6 @@
       </div>
     </div>
 
-    <!-- Center Viewport Switcher -->
-    <div class="flex items-center bg-gray-100 p-0.5 rounded-full border border-gray-200/80">
-      <button id="btn-mode-desktop" onclick="setViewportMode('desktop')" class="px-3 py-1 rounded-full text-xs font-medium transition flex items-center gap-1.5">
-        <i data-lucide="monitor" class="w-3.5 h-3.5"></i>
-        <span>桌面工作台</span>
-      </button>
-      <button id="btn-mode-mobile" onclick="setViewportMode('mobile')" class="px-3 py-1 rounded-full text-xs font-medium transition flex items-center gap-1.5">
-        <i data-lucide="smartphone" class="w-3.5 h-3.5"></i>
-        <span>iOS 真机壳</span>
-      </button>
-    </div>
-
     <!-- Right Quick Actions -->
     <div class="flex items-center gap-2">
       <button id="btn-pending-sentinel" onclick="openNextPendingApproval()" class="hidden items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-teal-50 text-teal-800 border border-teal-300 hover:bg-teal-100 transition">
@@ -348,7 +336,7 @@ const mobileViewportQuery = window.matchMedia('(max-width: 767px)');
 let lastAutoMobileMode = mobileViewportQuery.matches;
 
 const appState = {
-  viewportMode: mobileViewportQuery.matches ? 'mobile' : 'desktop', // follows the viewport; desktop can preview mobile
+  viewportMode: mobileViewportQuery.matches ? 'mobile' : 'desktop', // selected automatically from viewport width
   mobileSidebarOpen: false,
   activeView: 'chat', // 'chat' | 'feed' | 'ideas' | 'goals' | 'library' | 'space:<id>' | 'activity' | 'upcoming' | 'connectors'
   activeChatId: 'main',
@@ -794,17 +782,6 @@ function saveStateSafely() {
 }
 
 function updateTopBar() {
-  const dBtn = document.getElementById('btn-mode-desktop');
-  const mBtn = document.getElementById('btn-mode-mobile');
-  if (dBtn && mBtn) {
-    if (appState.viewportMode === 'desktop') {
-      dBtn.className = 'px-3 py-1 rounded-full text-xs font-semibold bg-white text-gray-900 shadow-sm transition flex items-center gap-1.5';
-      mBtn.className = 'px-3 py-1 rounded-full text-xs font-medium text-gray-500 hover:text-gray-800 transition flex items-center gap-1.5';
-    } else {
-      mBtn.className = 'px-3 py-1 rounded-full text-xs font-semibold bg-white text-gray-900 shadow-sm transition flex items-center gap-1.5';
-      dBtn.className = 'px-3 py-1 rounded-full text-xs font-medium text-gray-500 hover:text-gray-800 transition flex items-center gap-1.5';
-    }
-  }
   const pendingBtn = document.getElementById('btn-pending-sentinel');
   const pendingCount = document.getElementById('pending-sentinel-count');
   if (pendingBtn && pendingCount) {
@@ -820,16 +797,8 @@ function updateTopBar() {
 }
 
 // ============================================================================
-// NAVIGATION & VIEWPORT SWITCHING
+// NAVIGATION & RESPONSIVE VIEWPORT
 // ============================================================================
-
-function setViewportMode(mode) {
-  const uiState = captureViewportUiState();
-  appState.viewportMode = mode;
-  appState.mobileSidebarOpen = false;
-  renderApp();
-  restoreViewportUiState(uiState);
-}
 
 function captureViewportUiState() {
   const root = document.getElementById('app-root');
@@ -958,7 +927,7 @@ function deleteSideChat(chatId, ev) {
 }
 
 // ============================================================================
-// MAIN RENDERER (DUAL SHELL: DESKTOP WORKBENCH vs MOBILE iOS 5-TAB SHELL)
+// MAIN RENDERER (RESPONSIVE DESKTOP AND MOBILE SHELLS)
 // ============================================================================
 
 function renderApp() {
